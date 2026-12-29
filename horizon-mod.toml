@@ -1,7 +1,7 @@
 ﻿id = "zombie_apocalypse"
 name = "惊变一百天"
-version = "0.2.6"
-description = "惊变一百天 0.2.6：改用 NCLR 2.31 对应的新版 Horizon SDK 构建，修复旧 SDK 不支持 CALLS 调用表查询导致加载时报 case 4294967044 不存在的问题。沿用 0.2.4/0.2.5 的全部玩法还原与符号对齐修复。"
+version = "0.2.7"
+description = "惊变一百天 0.2.7：修复生物群系刷怪配置中 add_spawns 的字段名，改用加载器要求的 spawners，修复资源加载失败（no spawners）。保留 0.2.6 的新版 SDK 与 2.31 加载修复。"
 authors = ["NCLR community"]
 credits = "玩法参考惊变一百天整合包及 Zombie Apocalypses、ZenXArch's Zombie Apocalypse 的开源规则。"
 api = "0.2"
@@ -10,5 +10,5 @@ capabilities = ["registries"]
 wasm_memory_mib = 128
 
 [wasm]
-sha512 = "51d814e37fbecd8070dc3f4bdf5199aada462684eba3890efa66a386bbec118792f6b70da37eb6c05262038bf957078de3e8ef468eb7659667388c9899511ed3"
+sha512 = "e62e18f80f0cc7484cce829b9f56b0a4ff83e53d86ad1c0d276edbdb7ff4c097b6b0ea90eb617b4aad912c338db5619daaf9dcb38f717d2ff0baba27f12adde4"
 toolchain = "1.99.1 58cf8f9c35b355199727627d07ae34a4e2846d67"
