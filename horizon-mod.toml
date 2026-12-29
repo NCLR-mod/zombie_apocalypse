@@ -1,7 +1,7 @@
 ﻿id = "zombie_apocalypse"
 name = "惊变一百天"
-version = "0.2.4"
-description = "惊变一百天 0.2.4 还原：丧尸碰撞箱 0.8×2.0（蠕虫 0.6×0.5）与眼部高度对齐，新增近战攻击动画服务端同步，003/004/蠕虫不再白天燃烧，医疗台方块属性/战利品表/创造页归类对齐参考，/zombie 命令与默认语言按参考精简。"
+version = "0.2.5"
+description = "惊变一百天 0.2.5：修复 NCLR 2.31 下因 GOT.func/GOT.mem 符号哈希未对齐导致模组被拒绝加载的问题，并改用 2.31 自带的标准库导出表。沿用 0.2.4 的碰撞箱、攻击动画、日光燃烧差异、医疗台与命令语言还原。"
 authors = ["NCLR community"]
 credits = "玩法参考惊变一百天整合包及 Zombie Apocalypses、ZenXArch's Zombie Apocalypse 的开源规则。"
 api = "0.2"
@@ -10,5 +10,5 @@ capabilities = ["registries"]
 wasm_memory_mib = 128
 
 [wasm]
-sha512 = "a8d2d4200720bd3ad41f94f5497954d41d42006ec78f0a194bfc1d12ac69f7997daa4176ed861a85e001a0262827a10c4331f48e8bf777faf5bb6423ea93fdec"
+sha512 = "8f8e2a0df51bd9e957413fc2c61984b4a52bd9b2b5d96b0414abd80d30cd47e5185eaf13f81c65b0048c070b2d949ba06a084129a14f154fbbf8849e4da8c077"
 toolchain = "1.99.1 58cf8f9c35b355199727627d07ae34a4e2846d67"

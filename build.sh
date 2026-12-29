@@ -7,7 +7,7 @@ SRC=$ROOT/zombie-apocalypse-mod
 S=$ROOT/sdkfinal/sdk-tree/target/mod-build/standalone/zombie_apocalypse
 DELIVER=$ROOT/惊变一百天.hmod
 RAW=$S/target/horizon-mod/zombie_apocalypse.hmod
-STD=$ROOT/sdkfinal/std/horizon-wasm-std-1.99.1.wasm
+STD=$ROOT/nclr-repo/ios/wasm-std/horizon-wasm-std-1.99.1.wasm  # NCLR 2.31 自带的标准库
 
 mkdir -p "$S/src" "$SRC/target/horizon-mod"
 rm -f "$S/src"/*.rs
@@ -34,7 +34,7 @@ cd "$S"
 python3 "$SRC/tools/realign_std.py" "$RAW" "$DELIVER" --std "$STD"
 
 cd "$ROOT/sdkfinal"
-python3 tools/verify_mod.py "$DELIVER" --lock sdk-lock.json --std-dir std
+python3 tools/verify_mod.py "$DELIVER" --lock sdk-lock.json --std-dir "$ROOT/nclr-repo/ios/wasm-std"
 
 python3 - "$SRC/horizon-mod.toml" "$DELIVER" <<'PY'
 import hashlib, re, sys, zipfile

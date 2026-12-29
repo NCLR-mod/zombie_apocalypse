@@ -20,7 +20,7 @@ import zipfile
 
 DEFAULT_STD = os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-    '..', 'sdkfinal', 'std', 'horizon-wasm-std-1.99.1.wasm')
+    '..', 'nclr-repo', 'ios', 'wasm-std', 'horizon-wasm-std-1.99.1.wasm')
 
 IGNORED = {"memory", "__indirect_function_table", "__stack_pointer",
            "__memory_base", "__table_base"}
@@ -118,13 +118,16 @@ def main():
             norm.setdefault(HASH.sub("CsHASH", name), set()).add(m.group(0))
 
     mapping, unmappable = {}, []
+    # 客户端 2.31 起，PIC 的 GOT.func / GOT.mem 全局导入也会被客户端按 std 导出符号解析，
+    # 它们里面的 crate 哈希同样必须对齐，不能只改 env 函数导入。
     for module, field in imports(wasm):
-        if module != "env" or field in IGNORED or field in std_exports:
+        if field in IGNORED or field in std_exports:
             continue
         m = HASH.search(field)
         targets = norm.get(HASH.sub("CsHASH", field)) if m else None
         if not targets or len(targets) != 1:
-            unmappable.append(field)
+            if module == "env" or m:
+                unmappable.append(field)
             continue
         target = next(iter(targets))
         if mapping.setdefault(m.group(0), target) != target:
@@ -179,7 +182,7 @@ def main():
                 elif kind == 3:
                     q += 2
                 desc = payload[desc_start:q]
-                if module == b"env" and field not in std_exports:
+                if module in (b"env", b"GOT.func", b"GOT.mem") and field not in std_exports:
                     for k, v in mapping.items():
                         if k in field:
                             field = field.replace(k, v)
@@ -192,7 +195,8 @@ def main():
 
     patched = rewrite_imports(wasm, mapping)
 
-    needed = [f for module, f in imports(patched) if module == "env" and f not in IGNORED]
+    needed = [f for module, f in imports(patched)
+              if module in ("env", "GOT.func", "GOT.mem") and f not in IGNORED]
     still = [f for f in needed if f not in std_exports]
     if still:
         raise SystemExit("after realign, %d imports unresolved: %s" % (len(still), still[:5]))
