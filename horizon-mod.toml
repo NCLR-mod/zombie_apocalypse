@@ -1,7 +1,7 @@
 ﻿id = "zombie_apocalypse"
 name = "惊变一百天"
-version = "0.2.5"
-description = "惊变一百天 0.2.5：修复 NCLR 2.31 下因 GOT.func/GOT.mem 符号哈希未对齐导致模组被拒绝加载的问题，并改用 2.31 自带的标准库导出表。沿用 0.2.4 的碰撞箱、攻击动画、日光燃烧差异、医疗台与命令语言还原。"
+version = "0.2.6"
+description = "惊变一百天 0.2.6：改用 NCLR 2.31 对应的新版 Horizon SDK 构建，修复旧 SDK 不支持 CALLS 调用表查询导致加载时报 case 4294967044 不存在的问题。沿用 0.2.4/0.2.5 的全部玩法还原与符号对齐修复。"
 authors = ["NCLR community"]
 credits = "玩法参考惊变一百天整合包及 Zombie Apocalypses、ZenXArch's Zombie Apocalypse 的开源规则。"
 api = "0.2"
@@ -10,5 +10,5 @@ capabilities = ["registries"]
 wasm_memory_mib = 128
 
 [wasm]
-sha512 = "8f8e2a0df51bd9e957413fc2c61984b4a52bd9b2b5d96b0414abd80d30cd47e5185eaf13f81c65b0048c070b2d949ba06a084129a14f154fbbf8849e4da8c077"
+sha512 = "51d814e37fbecd8070dc3f4bdf5199aada462684eba3890efa66a386bbec118792f6b70da37eb6c05262038bf957078de3e8ef468eb7659667388c9899511ed3"
 toolchain = "1.99.1 58cf8f9c35b355199727627d07ae34a4e2846d67"

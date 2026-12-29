@@ -17,7 +17,7 @@ use mod_api::{
     LivingExperienceDropEvent, LivingIncomingDamageEvent, LivingRef, MenuContainer, MenuPart, MenuSlotRulesEvent,
     MobSpawnPlacementCheckEvent, ModContainer, PayloadCodec, PayloadId, PlayerRef, PotionBrewPreEvent,
     RegisterCommandsEvent, RegisterEntityRenderersEvent, Registrar, RegistrationContext,
-    RightClickBlockEvent, RunModCommandEvent, Screen, ScreenDrawEvent, ScreenEvent, ServerHost,
+    RightClickBlockEvent, RunModCommandEvent, Screen, ScreenDrawEvent, ScreenEvent, ScreenSlot, ServerHost,
     ServerStoppedEvent, ServerTickEvent, ServerTickPhase, SettingSpec, SpawnCheck, SpawnReason, Tag, Text,
     ToClient, UseItemEvent, UseOnEvent,
 };
@@ -1197,12 +1197,13 @@ impl BlockEntityPart for MedicineTablePart {
             return None;
         }
         // Screen.slots 只列容器自己的槽位；玩家背包由 inventory_x/inventory_y 自动排布
-        let slots: Vec<Option<[f32; 2]>> = vec![
-            Some([79.0, 17.0]),
-            Some([17.0, 55.0]),
-            Some([56.0, 55.0]),
-            Some([79.0, 55.0]),
-            Some([102.0, 55.0]),
+        let slot = |x: f32, y: f32| Some(ScreenSlot { position: [x, y], no_item_icon: None });
+        let slots: Vec<Option<ScreenSlot>> = vec![
+            slot(79.0, 17.0),
+            slot(17.0, 55.0),
+            slot(56.0, 55.0),
+            slot(79.0, 55.0),
+            slot(102.0, 55.0),
         ];
         Some(Screen {
             width: 176.0,
@@ -1338,6 +1339,7 @@ impl Hooks for ZombieApocalypse {
                 inputs: vec![0, 2, 3, 4],
                 outputs: vec![],
                 menu: Some("zombie_apocalypse:medicine_table".to_owned()),
+                facing: None,
             },
         );
         registrar.menu_part("zombie_apocalypse:medicine_table", MedicineMenuPart);
