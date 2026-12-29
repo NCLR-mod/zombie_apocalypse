@@ -8,9 +8,9 @@ use horizon_core::nbt::Compound;
 use mod_api::{
     ActiveEffect, BlockEntityDrawContext, BlockEntityPart, BlockEntityTickEvent, BlockEntityTickReply, BlockEntityTicksEvent, BlockPart,
     BlockShapeKind, BlockUpdateFlags, ClientHost, ClipBlock, ClipFluid, Command, CommandArgumentValue,
-    CommandSource, CubeFace, EntityRef, EntityRenderer, EntityRenderState, EntityTickPostEvent,
+    CommandSource, ComponentId, CubeFace, EntityRef, EntityRenderer, EntityRenderState, EntityTickPostEvent,
     EquipmentSlot, FinalizeSpawnEvent, Flow, GameRuleValue, GuiRenderPostEvent, Hand, Host, HostBlockStates,
-    HostSide, Hooks, IPayloadContext, Identifier, InteractionResult, ItemDrop, ItemPart, ItemStack,
+    HostSide, Hooks, IPayloadContext, Identifier, InteractionResult, ItemDrop, ItemPart, ItemResource, ItemStack,
     LevelRandomHost, LevelRef, LivingDropsEvent, LivingEntityUseItemFinishEvent,
     LivingExperienceDropEvent, LivingIncomingDamageEvent, LivingRef, MenuContainer, MenuPart, MenuSlotRulesEvent,
     MobSpawnPlacementCheckEvent, ModContainer, PayloadCodec, PayloadId, PlayerRef, PotionBrewPreEvent,
@@ -61,8 +61,6 @@ struct Horde {
     next_day: i64,
     warned: bool,
     ids: Vec<u32>,
-    next_announce: i64,
-    next_refill: i64,
     target: i32,
 }
 
@@ -74,8 +72,6 @@ impl Horde {
             next_day: 45,
             warned: false,
             ids: Vec::new(),
-            next_announce: 0,
-            next_refill: 0,
             target: 0,
         }
     }
@@ -173,6 +169,10 @@ fn rand_range(lo: i32, hi: i32) -> i32 {
     }
 }
 
+fn rand_f64() -> f64 {
+    rand_u32() as f64 / (u32::MAX as f64 + 1.0)
+}
+
 fn short_kind(kind: &str) -> &str {
     kind.strip_prefix("minecraft:").unwrap_or(kind)
 }
@@ -227,7 +227,7 @@ fn is_monster_kind(kind: &str) -> bool {
             | "evoker" | "illusioner" | "ravager" | "guardian" | "elder_guardian"
             | "wither_skeleton" | "wither" | "blaze" | "ghast" | "piglin" | "piglin_brute"
             | "zombified_piglin" | "hoglin" | "zoglin" | "breeze" | "creaking" | "giant"
-            | "vex" | "warden"
+            | "vex" | "warden" | "shulker"
     ) || kind.starts_with("zombie_apocalypse:zombie")
 }
 
@@ -344,28 +344,38 @@ fn stage_desc_any(stage: i32, lang: &str) -> &'static str {
 }
 
 fn moon_name_lang(m: Moon, lang: &str) -> &'static str {
-    if lang == "zh" {
-        m.name()
-    } else {
-        match m {
+    match lang {
+        "zh" => m.name(),
+        "th" => match m {
+            Moon::Blood => "พระจันทร์สีเลือด",
+            Moon::Yellow => "พระจันทร์สีเหลือง",
+            Moon::Green => "พระจันทร์สีเขียว",
+            Moon::Blue => "พระจันทร์สีฟ้า",
+        },
+        _ => match m {
             Moon::Blood => "Blood Moon",
             Moon::Yellow => "Yellow Moon",
             Moon::Green => "Green Moon",
             Moon::Blue => "Blue Moon",
-        }
+        },
     }
 }
 
 fn moon_desc_lang(m: Moon, lang: &str) -> &'static str {
-    if lang == "zh" {
-        m.desc()
-    } else {
-        match m {
+    match lang {
+        "zh" => m.desc(),
+        "th" => match m {
+            Moon::Blood => "มอนสเตอร์จะโหดขึ้นมาก!",
+            Moon::Yellow => "มอนสเตอร์จะอ่อนแอลง",
+            Moon::Green => "ผู้เล่นจะโชคดีขึ้น",
+            Moon::Blue => "ผู้เล่นจะมองเห็นในที่มืดได้",
+        },
+        _ => match m {
             Moon::Blood => "Monsters will be tougher!",
             Moon::Yellow => "Monsters will be weaker",
             Moon::Green => "Players get lucky",
             Moon::Blue => "Players get night vision",
-        }
+        },
     }
 }
 
@@ -377,77 +387,94 @@ enum Notice {
     HordeWarn,
     HordeStart,
     HordeRetreat,
-    HordeTimeout,
     HordeStatus(usize),
 }
 
+fn moon_warn_text(m: Moon, lang: &str) -> String {
+    match (m, lang) {
+        (Moon::Blood, "zh") => format!("明晚将升起{}：{}", m.name(), m.desc()),
+        (Moon::Yellow, "zh") | (Moon::Green, "zh") | (Moon::Blue, "zh") => format!("明晚将升起{}：{}", m.name(), m.desc()),
+        (Moon::Blood, "th") => "§c⚠ คืนพรุ่งนี้... พระจันทร์สีเลือด §cจะมาเยือน มอนสเตอร์จะโหดขึ้นมาก!".to_owned(),
+        (Moon::Yellow, "th") => "§e⚠ คืนพรุ่งนี้... พระจันทร์สีเหลือง §eจะมาเยือน มอนสเตอร์จะอ่อนแอลง".to_owned(),
+        (Moon::Green, "th") => "§a⚠ คืนพรุ่งนี้... พระจันทร์สีเขียว §aจะมาเยือน ผู้เล่นจะโชคดีขึ้น".to_owned(),
+        (Moon::Blue, "th") => "§b⚠ คืนพรุ่งนี้... พระจันทร์สีฟ้า §bจะมาเยือน ผู้เล่นจะมองเห็นในที่มืดได้".to_owned(),
+        _ => {
+            let color = match m { Moon::Blood => "§c", Moon::Yellow => "§e", Moon::Green => "§a", Moon::Blue => "§b" };
+            format!("{}⚠ Tomorrow night... {} {}approaches! {}", color, moon_name_lang(m, lang), color, moon_desc_lang(m, lang))
+        }
+    }
+}
+
+fn moon_rise_text(m: Moon, lang: &str) -> String {
+    match lang {
+        "zh" => format!("{}升起了！{}", m.name(), m.desc()),
+        "th" => match m {
+            Moon::Blood => "§c☽ พระจันทร์สีเลือด §cปรากฏขึ้นแล้ว... ระวังตัวให้ดี!".to_owned(),
+            Moon::Yellow => "§e☽ พระจันทร์สีเหลือง §eปรากฏขึ้นแล้ว มอนสเตอร์อ่อนแอลง".to_owned(),
+            Moon::Green => "§a☽ พระจันทร์สีเขียว §aปรากฏขึ้นแล้ว โชคดีมีชัย!".to_owned(),
+            Moon::Blue => "§b☽ พระจันทร์สีฟ้า §bปรากฏขึ้นแล้ว มองเห็นในที่มืดได้".to_owned(),
+        },
+        _ => {
+            let color = match m { Moon::Blood => "§c", Moon::Yellow => "§e", Moon::Green => "§a", Moon::Blue => "§b" };
+            format!("{}☽ {} {}has risen! {}", color, moon_name_lang(m, lang), color, moon_desc_lang(m, lang))
+        }
+    }
+}
+
 fn notice_text(n: Notice, lang: &str) -> String {
-    let en = lang != "zh";
     match n {
-        Notice::Daily(day, stage) => {
-            if en {
-                format!("§6☀ Day {} §7- §f{}", day, stage_desc_any(stage, lang))
-            } else {
-                format!("第 {} 天：丧尸进入阶段 {}「{}」——{}", day, stage, stage_name(stage), stage_desc(stage))
-            }
-        }
-        Notice::MoonWarn(m) => {
-            if en {
-                let color = match m { Moon::Blood => "§c", Moon::Yellow => "§e", Moon::Green => "§a", Moon::Blue => "§b" };
-                format!("{}⚠ Tomorrow night... {} {}approaches! {}", color, moon_name_lang(m, lang), color, moon_desc_lang(m, lang))
-            } else {
-                format!("明晚将升起{}：{}", m.name(), m.desc())
-            }
-        }
-        Notice::MoonRise(m) => {
-            if en {
-                let color = match m { Moon::Blood => "§c", Moon::Yellow => "§e", Moon::Green => "§a", Moon::Blue => "§b" };
-                format!("{}☽ {} {}has risen! {}", color, moon_name_lang(m, lang), color, moon_desc_lang(m, lang))
-            } else {
-                format!("{}升起了！{}", m.name(), m.desc())
-            }
-        }
-        Notice::HordeWarn => {
-            if en { "§c☠ §lA zombie horde is approaching! Get ready! §c☠".to_owned() }
-            else { "警告：明天将爆发大规模尸潮！请做好准备。".to_owned() }
-        }
-        Notice::HordeStart => {
-            if en { "§4§l☠☠☠ THE HORDE HAS ARRIVED! ☠☠☠".to_owned() }
-            else { "尸潮爆发了！约 150~300 只丧尸正从四面八方涌来，坚持 5 分钟！".to_owned() }
-        }
-        Notice::HordeRetreat => {
-            if en { "§aThe horde has been defeated!".to_owned() }
-            else { "尸潮被击退了！".to_owned() }
-        }
-        Notice::HordeTimeout => {
-            if en { "§aThe horde has ended. You held out to the end!".to_owned() }
-            else { "尸潮结束了，你撑到了最后！".to_owned() }
-        }
-        Notice::HordeStatus(rem) => {
-            if en { format!("§c{} zombies remaining", rem) }
-            else { format!("尸潮来袭中：剩余约 {} 只丧尸。", rem) }
-        }
+        Notice::Daily(day, stage) => match lang {
+            "zh" => format!("第 {} 天：丧尸进入阶段 {}「{}」——{}", day, stage, stage_name(stage), stage_desc(stage)),
+            "th" => format!("§6☀ วันที่ {} §7- §f{}", day, stage_desc_en(stage)),
+            _ => format!("§6☀ Day {} §7- §f{}", day, stage_desc_en(stage)),
+        },
+        Notice::MoonWarn(m) => moon_warn_text(m, lang),
+        Notice::MoonRise(m) => moon_rise_text(m, lang),
+        Notice::HordeWarn => match lang {
+            "zh" => "警告：明天将爆发大规模尸潮！请做好准备。".to_owned(),
+            "th" => "§c⚠ §lฝูงซอมบี้กำลังจะบุก! เตรียมตัวให้พร้อม! §c⚠".to_owned(),
+            _ => "§c⚠ §lA zombie horde is approaching! Get ready! §c⚠".to_owned(),
+        },
+        Notice::HordeStart => match lang {
+            "zh" => "尸潮爆发了！约 150~300 只丧尸正从四面八方涌来，坚持 5 分钟！".to_owned(),
+            "th" => "§4§l⚠⚠⚠ ฝูงซอมบี้บุกแล้ว! ⚠⚠⚠".to_owned(),
+            _ => "§4§l⚠⚠⚠ THE HORDE HAS ARRIVED! ⚠⚠⚠".to_owned(),
+        },
+        Notice::HordeRetreat => match lang {
+            "zh" => "尸潮被击退了！".to_owned(),
+            "th" => "§aฝูงซอมบี้ถูกกำจัดแล้ว!".to_owned(),
+            _ => "§aThe horde has been defeated!".to_owned(),
+        },
+        Notice::HordeStatus(rem) => match lang {
+            "zh" => format!("尸潮来袭中：剩余约 {} 只丧尸。", rem),
+            "th" => format!("§cซอมบี้เหลือ {} ตัว", rem),
+            _ => format!("§c{} zombies remaining", rem),
+        },
     }
 }
 
 fn infection_warning_text(lang: &str) -> &'static str {
-    if lang == "zh" {
-        "§c§l感染即将发作！吃金苹果或抗生素！"
-    } else {
-        "§c§lThe infection is about to ravage your body! Eat a Golden Apple or Antibiotics!"
+    match lang {
+        "zh" => "§c§l感染即将发作！吃金苹果或抗生素！",
+        "th" => "§c§lอาการติดเชื้อกำลังจะเริ่มทำลาย! รีบกิน Golden Apple หรือยาปฏิชีวนะ!",
+        _ => "§c§lThe infection is about to ravage your body! Eat a Golden Apple or Antibiotics!",
     }
 }
 
 fn infection_spawned_text(lang: &str, name: &str) -> String {
-    if lang == "zh" {
-        format!("感染爆发了！丧尸从 {} 体内钻出！", name)
-    } else {
-        format!("§c§lThe infection erupted! Zombies burst from {}'s body!", name)
+    match lang {
+        "zh" => format!("感染爆发了！丧尸从 {} 体内钻出！", name),
+        "th" => "§c§lการติดเชื้อระเบิด! ซอมบี้ถือกำเนิดจากร่างกายของคุณ!".to_owned(),
+        _ => format!("§c§lThe infection erupted! Zombies burst from {}'s body!", name),
     }
 }
 
 fn cured_text(lang: &str) -> &'static str {
-    if lang == "zh" { "感染已治愈" } else { "§a§lInfection cured!" }
+    match lang {
+        "zh" => "感染已治愈",
+        "th" => "§a§lติดเชื้อถูกรักษาแล้ว!",
+        _ => "§a§lInfection cured!",
+    }
 }
 
 fn language_name(lang: &str) -> &'static str {
@@ -522,6 +549,28 @@ fn item_stack(host: &dyn Host, id: &str) -> Option<ItemStack> {
 
 fn item_id(host: &dyn Host, stack: &ItemStack) -> String {
     stack.item().id(host)
+}
+
+fn looting_level(host: &dyn ServerHost, causing: i32) -> i32 {
+    if causing == 0 {
+        return 0;
+    }
+    let Some(entity) = host.entity(causing as u32) else { return 0 };
+    let Some(living) = host.living(entity) else { return 0 };
+    let Some(stack) = living.hand_item(host, Hand::Main) else { return 0 };
+    let resource = ItemResource::of(&stack);
+    let Some(component) = ComponentId::new("minecraft:enchantments") else { return 0 };
+    let Some(Tag::Compound(root)) = resource.value(host, &component) else { return 0 };
+    let levels = match root.get(&"levels".into()) {
+        Some(Tag::Compound(inner)) => inner,
+        _ => &root,
+    };
+    match levels.get(&"minecraft:looting".into()) {
+        Some(Tag::Int(n)) => (*n).max(0),
+        Some(Tag::Byte(n)) => i32::from(*n).max(0),
+        Some(Tag::Short(n)) => i32::from(*n).max(0),
+        _ => 0,
+    }
 }
 
 fn add_effect(host: &mut dyn ServerHost, living: LivingRef, effect_id: &str, ticks: i32, amplifier: i32, show_icon: bool) {
@@ -1052,17 +1101,42 @@ impl BlockEntityPart for MedicineTablePart {
             return;
         }
         let [x, y] = e.origin;
-        let progress = e.data.first().copied().unwrap_or(0).clamp(0, 400) as f32 / 400.0;
-        // 引擎已绘制面板、槽位框与标题（同原版酿造台布局）；这里补气泡与进度
-        let empty = 0x40303030u32;
-        let full = 0xffd8a23cu32;
-        e.draw.fill([x + 92.0, y + 32.0, 9.0, 28.0], empty);
-        if progress > 0.0 {
-            let h = 28.0 * progress;
-            e.draw.fill([x + 92.0, y + 32.0, 9.0, h], full);
+        // 引擎已在下方画了普通面板与槽位框；这里覆盖成参考使用的原版酿造台贴图，
+        // 再按 data[0]（0~400）画进度箭头与气泡，物品由引擎最后画在最上层。
+        let _ = e.draw.sprite(
+            "gui/container/brewing_stand",
+            [0.0, 0.0, 176.0, 166.0],
+            [x, y, 176.0, 166.0],
+            None,
+        );
+        let brew_time = e.data.first().copied().unwrap_or(0).clamp(0, 400) as f32;
+        if brew_time > 0.0 {
+            let arrow_h = 28.0 * brew_time / 400.0;
+            if arrow_h > 0.0 {
+                let _ = e.draw.sprite(
+                    "gui/container/brewing_stand",
+                    [185.0, 0.0, 9.0, arrow_h],
+                    [x + 92.0, y + 32.0, 9.0, arrow_h],
+                    None,
+                );
+            }
+            let bubble_h = 28.0 * (1.0 - brew_time / 400.0);
+            if bubble_h > 0.0 {
+                let _ = e.draw.sprite(
+                    "gui/container/brewing_stand",
+                    [176.0, 0.0, 12.0, bubble_h],
+                    [x + 97.0, y + 16.0, 12.0, bubble_h],
+                    None,
+                );
+            }
         }
-        let bubble = 0xff6d8fd6u32;
-        e.draw.fill([x + 97.0, y + 16.0, 12.0, 28.0 * (1.0 - progress)], bubble);
+        // 参考界面固定绘制的燃料槽遮罩（虽然本配方不使用燃料）。
+        let _ = e.draw.sprite(
+            "gui/container/brewing_stand",
+            [176.0, 29.0, 12.0, 18.0],
+            [x + 60.0, y + 44.0, 12.0, 18.0],
+            None,
+        );
     }
 }
 
@@ -1300,7 +1374,8 @@ impl Hooks for ZombieApocalypse {
     }
 
     fn mob_spawn_placement_check(&self, host: &dyn Host, event: &mut MobSpawnPlacementCheckEvent<'_>) {
-        if !matches!(event.reason, SpawnReason::Natural) {
+        // 刷怪笼刷怪不受限制（同参考 SpawnRestrictionMixin 对 SpawnReason.SPAWNER 直接放行）。
+        if event.reason == SpawnReason::Spawner {
             return;
         }
         if !is_monster_kind(event.kind) {
@@ -1313,14 +1388,17 @@ impl Hooks for ZombieApocalypse {
         let time = event.level.day_time(host).unwrap_or(0);
         let day = day_from_time(time);
         if matches!(short, "zombie" | "zombie_worms" | "zombie_001" | "zombie_002") {
-            if day <= 1 {
+            // 第 1 天自然刷怪禁止出现丧尸；其它刷怪原因仍允许。
+            if event.reason == SpawnReason::Natural && day <= 1 {
                 *event.result = SpawnCheck::Fail;
                 return;
             }
-            if short == "zombie_002" && tick_of_day(time) < 12000 && (rand_u32() & 0xFFFF) < 32768 {
+            // 002 白天自然刷出有一半概率失败。
+            if short == "zombie_002" && tick_of_day(time) < 12000 && rand_f64() < 0.5 {
                 *event.result = SpawnCheck::Fail;
                 return;
             }
+            // 参考会覆盖原版刷怪谓词（包括光照），白天也能自然刷出丧尸类。
             *event.result = SpawnCheck::Succeed;
             return;
         }
@@ -1412,11 +1490,15 @@ impl Hooks for ZombieApocalypse {
             }
         };
         match short_kind(event.kind) {
-            "zombie_worms" => push("zombie_apocalypse:blood_clot", rand_range(1, 3)),
+            "zombie_worms" => {
+                // 参考：实体战利品表 1~2（抢夺 +0~1）+ dropCustomDeathLoot 额外 1~2。
+                let looting = looting_level(host, event.source.causing);
+                push("zombie_apocalypse:blood_clot", rand_range(1, 2) + rand_range(1, 2) + looting);
+            }
             "zombie_001" => {
                 push("minecraft:bone", rand_range(1, 3));
                 push("minecraft:rotten_flesh", rand_range(1, 2));
-                push("zombie_apocalypse:blood_clot", rand_range(1, 3));
+                push("zombie_apocalypse:blood_clot", rand_range(1, 2));
             }
             "zombie_002" => {
                 push("minecraft:rotten_flesh", rand_range(1, 2));
@@ -1568,9 +1650,8 @@ impl Hooks for ZombieApocalypse {
             self.tick_creepers(host, &players);
             self.tick_day_and_moon(host, &players);
         }
-        if now % 100 == 0 {
-            self.tick_horde(host, &players);
-        }
+        // 参考 HordeManager 挂在世界 tick 上，每 tick 更新计时、存活数与补刷。
+        self.tick_horde(host, &players);
     }
 
     fn server_stopped(&self, _host: &mut dyn ServerHost, _event: &mut ServerStoppedEvent) {
@@ -1618,6 +1699,47 @@ impl Hooks for ZombieApocalypse {
             event.batch.text(&line, [((width - w) / 2.0).floor().max(2.0), y], 0xFFFF_4040, true);
         }
     }
+}
+
+fn pick_horde_kind() -> &'static str {
+    let roll = rand_u32() % 100;
+    if roll < 7 {
+        "zombie_apocalypse:zombie_004"
+    } else if roll < 17 {
+        "zombie_apocalypse:zombie_003"
+    } else if roll < 27 {
+        "zombie_apocalypse:zombie_worms"
+    } else if roll < 42 {
+        "zombie_apocalypse:zombie_002"
+    } else if roll < 62 {
+        "zombie_apocalypse:zombie_001"
+    } else {
+        "minecraft:zombie"
+    }
+}
+
+fn horde_ring_point(center: [f64; 3]) -> [f64; 3] {
+    let angle = rand_f64() * std::f64::consts::TAU;
+    let dist = 100.0 + rand_f64() * 50.0;
+    [center[0] + angle.cos() * dist, center[1], center[2] + angle.sin() * dist]
+}
+
+fn summon_horde_member(
+    host: &mut dyn ServerHost,
+    kind: &str,
+    at: [f64; 3],
+    target: Option<LivingRef>,
+) -> Option<u32> {
+    let id = host.summon("minecraft:overworld", kind, at, Compound::new())?;
+    if let Some(e) = host.entity(id) {
+        if let Some(mob) = host.mob(e) {
+            let _ = mob.set_can_pick_up_loot(host, true);
+            if let Some(t) = target {
+                let _ = mob.set_target(host, Some(t));
+            }
+        }
+    }
+    Some(id)
 }
 
 fn update_zombie_attrs(
@@ -1703,12 +1825,18 @@ impl ZombieApocalypse {
             let mut rt = RUNTIME.lock().unwrap();
             rt.infection_warned.remove(&player.uuid());
         }
-        let mut spawn_kind = |host: &mut dyn ServerHost, kind: &str, count: i32| {
+        let spawn_kind = |host: &mut dyn ServerHost, kind: &str, count: i32| {
             for _ in 0..count {
-                let dx = rand_range(-5, 5) as f64;
-                let dz = rand_range(-5, 5) as f64;
+                // 参考：player.pos + (random - 0.5) * 10，连续随机 ±5 格。
+                let dx = (rand_f64() - 0.5) * 10.0;
+                let dz = (rand_f64() - 0.5) * 10.0;
                 let at = [pos[0] + dx, pos[1], pos[2] + dz];
                 if let Some(id) = host.summon(&dim, kind, at, Compound::new()) {
+                    if let Some(e) = host.entity(id) {
+                        if let (Some(mob), Some(pl)) = (host.mob(e), host.living(player.entity())) {
+                            let _ = mob.set_target(host, Some(pl));
+                        }
+                    }
                     if day >= 41 {
                         if kind == "zombie_apocalypse:zombie_worms" {
                             RUNTIME.lock().unwrap().zombie_worms_boost.insert(id);
@@ -1764,11 +1892,13 @@ impl ZombieApocalypse {
             let stage = stage_for_day(day);
             let loops = if stage >= 5 { 2 } else { 1 };
             for _ in 0..loops {
-                if rand_u32() % 100 < 15 {
-                    let _ = host.summon(&dim, "minecraft:zombie", pos, Compound::new());
+                if rand_f64() < 0.15 {
+                    let at = [pos[0] + (rand_f64() - 0.5) * 2.0, pos[1], pos[2] + (rand_f64() - 0.5) * 2.0];
+                    let _ = host.summon(&dim, "minecraft:zombie", at, Compound::new());
                 }
                 if rand_u32() % 3 == 0 {
-                    if let Some(id) = host.summon(&dim, "zombie_apocalypse:zombie_worms", pos, Compound::new()) {
+                    let at = [pos[0] + (rand_f64() * 2.0 - 1.0), pos[1], pos[2] + (rand_f64() * 2.0 - 1.0)];
+                    if let Some(id) = host.summon(&dim, "zombie_apocalypse:zombie_worms", at, Compound::new()) {
                         if stage >= 5 {
                             RUNTIME.lock().unwrap().zombie_worms_boost.insert(id);
                             if let Some(e) = host.entity(id) {
@@ -1954,8 +2084,8 @@ impl ZombieApocalypse {
                     RUNTIME.lock().unwrap().break_prog.remove(&e.id());
                 }
 
-                // 阶段 6+ 放圆石
-                if stage >= 6 && ppos[1] - pos[1] >= 2.0 {
+                // 参考给所有阶段丧尸无条件挂放圆石 AI（由目标高度差 >=2 触发）。
+                if ppos[1] - pos[1] >= 2.0 {
                     self.zombie_place_block(host, level, e, pos, ppos, now);
                 }
 
@@ -2067,11 +2197,18 @@ impl ZombieApocalypse {
         level: LevelRef,
         entity: EntityRef,
         pos: [f64; 3],
-        _ppos: [f64; 3],
+        ppos: [f64; 3],
         stage: i32,
         _now: u64,
     ) {
-        let (sx, sz) = Self::facing_step(entity, host);
+        // 参考 findBlockingWallTowards：朝目标玩家方向找正前方 1 格的两格高墙。
+        let dx = ppos[0].floor() as i32 - pos[0].floor() as i32;
+        let dz = ppos[2].floor() as i32 - pos[2].floor() as i32;
+        let (sx, sz) = if dx.abs() > dz.abs() {
+            (if dx > 0 { 1 } else { -1 }, 0)
+        } else {
+            (0, if dz > 0 { 1 } else { -1 })
+        };
         let base = [pos[0].floor() as i32 + sx, pos[1].floor() as i32, pos[2].floor() as i32 + sz];
         let above = [base[0], base[1] + 1, base[2]];
         if !is_true_wall(host, level, base) || !is_true_wall(host, level, above) {
@@ -2111,7 +2248,10 @@ impl ZombieApocalypse {
         ppos: [f64; 3],
         now: u64,
     ) {
-        if (ppos[0] - pos[0]).powi(2) + (ppos[2] - pos[2]).powi(2) > 12.0 * 12.0 {
+        if !mob_griefing(host, level) {
+            return;
+        }
+        if (ppos[0] - pos[0]).powi(2) + (ppos[1] - pos[1]).powi(2) + (ppos[2] - pos[2]).powi(2) > 12.0 * 12.0 {
             return;
         }
         let eid = entity.id();
@@ -2280,8 +2420,8 @@ impl ZombieApocalypse {
             return;
         }
         let mut start_now = false;
+        let mut refill_due = false;
         let mut announce: Vec<(Notice, bool, bool)> = Vec::new();
-        let mut end_now = false;
         {
             let mut rt = RUNTIME.lock().unwrap();
             if !rt.horde.active {
@@ -2294,35 +2434,30 @@ impl ZombieApocalypse {
                     start_now = true;
                 }
             } else {
-                rt.horde.timer -= 100;
+                rt.horde.timer -= 1;
                 rt.horde.ids.retain(|id| {
                     host.entity(*id)
                         .and_then(|e| host.living(e))
                         .is_some()
                 });
-                if rt.horde.ids.len() < 15 {
-                    rt.horde.active = false;
-                    rt.horde.warned = false;
-                    rt.horde.next_day = day + 8 + rand_range(0, 4) as i64;
-                    announce.push((Notice::HordeRetreat, true, false));
-                } else if rt.horde.timer <= 0 {
+                if rt.horde.timer <= 0 || rt.horde.ids.len() < 15 {
                     rt.horde.active = false;
                     rt.horde.warned = false;
                     rt.horde.ids.clear();
-                    rt.horde.next_day = day + 8 + rand_range(0, 4) as i64;
-                    announce.push((Notice::HordeTimeout, true, false));
+                    announce.push((Notice::HordeRetreat, true, false));
                 } else {
-                    if rt.horde.next_announce <= 0 {
+                    if rt.horde.timer % 200 == 0 {
                         announce.push((Notice::HordeStatus(rt.horde.ids.len()), false, true));
-                        rt.horde.next_announce = 200;
-                    } else {
-                        rt.horde.next_announce -= 100;
+                    }
+                    if rt.horde.timer % 100 == 0 && rt.horde.ids.len() < 50 {
+                        refill_due = true;
                     }
                 }
             }
         }
         if start_now {
             let target = 150 + rand_range(0, 150);
+            let next_day = day + 8 + rand_range(0, 4) as i64;
             let mut ids: Vec<u32> = Vec::new();
             for p in players {
                 if !same_dimension(p, host, "minecraft:overworld") {
@@ -2350,32 +2485,11 @@ impl ZombieApocalypse {
                     }
                 }
                 let need = (target - total_existing).clamp(0, 300);
-                let dim = "minecraft:overworld".to_owned();
                 for _ in 0..need {
-                    let angle = (rand_u32() % 3600) as f64 / 3600.0 * std::f64::consts::TAU;
-                    let dist = 100.0 + (rand_u32() % 5000) as f64 / 100.0;
-                    let at = [pp[0] + angle.cos() * dist, pp[1], pp[2] + angle.sin() * dist];
-                    let roll = rand_u32() % 100;
-                    let kind = if roll < 7 {
-                        "zombie_apocalypse:zombie_004"
-                    } else if roll < 17 {
-                        "zombie_apocalypse:zombie_003"
-                    } else if roll < 27 {
-                        "zombie_apocalypse:zombie_worms"
-                    } else if roll < 42 {
-                        "zombie_apocalypse:zombie_002"
-                    } else if roll < 62 {
-                        "zombie_apocalypse:zombie_001"
-                    } else {
-                        "minecraft:zombie"
-                    };
-                    if let Some(id) = host.summon(&dim, kind, at, Compound::new()) {
+                    let at = horde_ring_point(pp);
+                    let kind = pick_horde_kind();
+                    if let Some(id) = summon_horde_member(host, kind, at, player_living) {
                         ids.push(id);
-                        if let Some(e) = host.entity(id) {
-                            if let (Some(mob), Some(pl)) = (host.mob(e), player_living) {
-                                let _ = mob.set_target(host, Some(pl));
-                            }
-                        }
                     }
                 }
             }
@@ -2385,64 +2499,27 @@ impl ZombieApocalypse {
                 rt.horde.timer = 6000;
                 rt.horde.target = target;
                 rt.horde.ids = ids;
-                rt.horde.next_announce = 200;
-                rt.horde.next_refill = 100;
                 rt.horde.warned = true;
+                rt.horde.next_day = next_day;
             }
             announce.push((Notice::HordeStart, true, true));
-        }
-
-        // 存活不足 50 时补刷
-        let refill = {
-            let mut rt = RUNTIME.lock().unwrap();
-            if !rt.horde.active {
-                false
-            } else {
-                rt.horde.next_refill -= 100;
-                if rt.horde.next_refill <= 0 {
-                    rt.horde.next_refill = 100;
-                    rt.horde.ids.len() < 50
-                } else {
-                    false
-                }
-            }
-        };
-        if refill {
+        } else if refill_due {
             let mut added: Vec<u32> = Vec::new();
             for p in players {
                 if !same_dimension(p, host, "minecraft:overworld") {
                     continue;
                 }
-                if rand_u32() % 100 >= 40 {
+                if rand_f64() >= 0.4 {
                     continue;
                 }
                 let Some(pp) = p.entity().position(host) else { continue };
-                let count = 20 + rand_range(0, 30);
+                let target_living = host.living(p.entity());
+                let count = 20 + (rand_u32() % 30) as i32;
                 for _ in 0..count {
-                    let angle = (rand_u32() % 3600) as f64 / 3600.0 * std::f64::consts::TAU;
-                    let dist = 100.0 + (rand_u32() % 5000) as f64 / 100.0;
-                    let at = [pp[0] + angle.cos() * dist, pp[1], pp[2] + angle.sin() * dist];
-                    let roll = rand_u32() % 100;
-                    let kind = if roll < 7 {
-                        "zombie_apocalypse:zombie_004"
-                    } else if roll < 17 {
-                        "zombie_apocalypse:zombie_003"
-                    } else if roll < 27 {
-                        "zombie_apocalypse:zombie_worms"
-                    } else if roll < 42 {
-                        "zombie_apocalypse:zombie_002"
-                    } else if roll < 62 {
-                        "zombie_apocalypse:zombie_001"
-                    } else {
-                        "minecraft:zombie"
-                    };
-                    if let Some(id) = host.summon("minecraft:overworld", kind, at, Compound::new()) {
+                    let at = horde_ring_point(pp);
+                    let kind = pick_horde_kind();
+                    if let Some(id) = summon_horde_member(host, kind, at, target_living) {
                         added.push(id);
-                        if let (Some(e), Some(pl)) = (host.entity(id), host.living(p.entity())) {
-                            if let Some(mob) = host.mob(e) {
-                                let _ = mob.set_target(host, Some(pl));
-                            }
-                        }
                     }
                 }
             }

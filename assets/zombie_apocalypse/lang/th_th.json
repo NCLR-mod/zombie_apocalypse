@@ -1,0 +1,20 @@
+{
+  "item.zombie_apocalypse.blood_clot": "ก้อนเลือด",
+  "item.zombie_apocalypse.zombie_worms_spawn_egg": "ไข่เสก Zombie Worms",
+  "item.zombie_apocalypse.zombie_001_spawn_egg": "ไข่เสก Zombie 001",
+  "item.zombie_apocalypse.zombie_002_spawn_egg": "ไข่เสก Zombie 002",
+  "item.zombie_apocalypse.zombie_003_spawn_egg": "ไข่เสก Zombie 003",
+  "item.zombie_apocalypse.zombie_004_spawn_egg": "ไข่เสก Zombie 004",
+  "item.zombie_apocalypse.medicine_vials": "หลอดยา",
+  "item.zombie_apocalypse.medicine_vials_water": "หลอดยาน้ำ",
+  "item.zombie_apocalypse.medicine_vials_pure_water": "หลอดยาน้ำบริสุทธิ์",
+  "item.zombie_apocalypse.antibiotics": "ยาปฏิชีวนะ",
+  "block.zombie_apocalypse.medicine_table": "โต๊ะปรุงยา",
+  "container.zombie_apocalypse.medicine_table": "โต๊ะปรุงยา",
+  "entity.zombie_apocalypse.zombie_worms": "Zombie Worms",
+  "entity.zombie_apocalypse.zombie_001": "Zombie 001",
+  "entity.zombie_apocalypse.zombie_002": "Zombie 002",
+  "entity.zombie_apocalypse.zombie_003": "Zombie 003",
+  "entity.zombie_apocalypse.zombie_004": "Zombie 004",
+  "effect.zombie_apocalypse.infection": "ติดเชื้อ"
+}
