@@ -1,0 +1,6 @@
+{
+  "model": {
+    "type": "minecraft:model",
+    "model": "zombie_apocalypse:block/medicine_table"
+  }
+}

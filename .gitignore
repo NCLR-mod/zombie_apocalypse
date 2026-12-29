@@ -1,5 +1,4 @@
 /target/
 *.hmod
 *.wasm
-!tools/*.py
 __pycache__/

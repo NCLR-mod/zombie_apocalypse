@@ -1,0 +1,20 @@
+{
+  "item.zombie_apocalypse.blood_clot": "血块",
+  "item.zombie_apocalypse.zombie_worms_spawn_egg": "僵尸虫刷怪蛋",
+  "item.zombie_apocalypse.zombie_001_spawn_egg": "丧尸001刷怪蛋",
+  "item.zombie_apocalypse.zombie_002_spawn_egg": "丧尸002刷怪蛋",
+  "item.zombie_apocalypse.zombie_003_spawn_egg": "丧尸003刷怪蛋",
+  "item.zombie_apocalypse.zombie_004_spawn_egg": "丧尸004刷怪蛋",
+  "item.zombie_apocalypse.medicine_vials": "药瓶",
+  "item.zombie_apocalypse.medicine_vials_water": "药水瓶",
+  "item.zombie_apocalypse.medicine_vials_pure_water": "纯净水瓶",
+  "item.zombie_apocalypse.antibiotics": "抗生素",
+  "block.zombie_apocalypse.medicine_table": "医疗台",
+  "container.zombie_apocalypse.medicine_table": "医疗台",
+  "entity.zombie_apocalypse.zombie_worms": "僵尸虫",
+  "entity.zombie_apocalypse.zombie_001": "丧尸001",
+  "entity.zombie_apocalypse.zombie_002": "丧尸002",
+  "entity.zombie_apocalypse.zombie_003": "丧尸003",
+  "entity.zombie_apocalypse.zombie_004": "丧尸004",
+  "effect.zombie_apocalypse.infection": "感染"
+}

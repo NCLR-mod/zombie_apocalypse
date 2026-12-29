@@ -1,0 +1,6 @@
+{
+  "parent": "minecraft:item/generated",
+  "textures": {
+    "layer0": "zombie_apocalypse:item/zombie_004_spawn_egg"
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "title": "惊变一百天",
+  "icon": "zombie_apocalypse:blood_clot",
+  "items": [
+    "zombie_apocalypse:blood_clot",
+    "zombie_apocalypse:zombie_worms_spawn_egg",
+    "zombie_apocalypse:zombie_001_spawn_egg",
+    "zombie_apocalypse:zombie_002_spawn_egg",
+    "zombie_apocalypse:zombie_003_spawn_egg",
+    "zombie_apocalypse:zombie_004_spawn_egg",
+    "zombie_apocalypse:medicine_vials",
+    "zombie_apocalypse:medicine_vials_water",
+    "zombie_apocalypse:medicine_vials_pure_water",
+    "zombie_apocalypse:antibiotics",
+    "zombie_apocalypse:medicine_table"
+  ]
+}
