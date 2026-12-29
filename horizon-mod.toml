@@ -1,7 +1,7 @@
-﻿id = "zombie_apocalypse"
+id = "zombie_apocalypse"
 name = "惊变一百天"
-version = "0.2.7"
-description = "惊变一百天 0.2.7：修复生物群系刷怪配置中 add_spawns 的字段名，改用加载器要求的 spawners，修复资源加载失败（no spawners）。保留 0.2.6 的新版 SDK 与 2.31 加载修复。"
+version = "0.2.8"
+description = "惊变一百天。丧尸随时间进化，感染可用金苹果或抗生素治愈。第 45 天起，尸潮分批来袭，进度随世界保存。"
 authors = ["NCLR community"]
 credits = "玩法参考惊变一百天整合包及 Zombie Apocalypses、ZenXArch's Zombie Apocalypse 的开源规则。"
 api = "0.2"
@@ -10,5 +10,5 @@ capabilities = ["registries"]
 wasm_memory_mib = 128
 
 [wasm]
-sha512 = "e62e18f80f0cc7484cce829b9f56b0a4ff83e53d86ad1c0d276edbdb7ff4c097b6b0ea90eb617b4aad912c338db5619daaf9dcb38f717d2ff0baba27f12adde4"
+sha512 = "c4f412572291289ebf45e1684792930629e5fc57dd55a834ead18d90e3d479ff21711b6a31fc32e5c3c33e46638226b3c50c049dceabf4e90ac33794c9f177f7"
 toolchain = "1.99.1 58cf8f9c35b355199727627d07ae34a4e2846d67"

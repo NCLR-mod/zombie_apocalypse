@@ -1,12 +1,12 @@
 [package]
 name = "zombie_apocalypse"
-version = "0.2.7"
+version = "0.2.8"
 edition = "2024"
 publish = false
 
 [dependencies]
-horizon-mod-api = { path = "/home/user/Doubao/chats/38457306144666114/sdk2/horizon/crates/horizon-mod-api" }
-horizon-core = { path = "/home/user/Doubao/chats/38457306144666114/sdk2/horizon/crates/horizon-core" }
+horizon-mod-api = { path = "../../crates/horizon-mod-api" }
+horizon-core = { path = "../../crates/horizon-core" }
 
 [workspace]
 
