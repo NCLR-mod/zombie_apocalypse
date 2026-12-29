@@ -5,10 +5,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 
 use horizon_core::nbt::Compound;
+use mod_api::ModelPart;
+mod render_models;
 use mod_api::{
     ActiveEffect, BlockEntityDrawContext, BlockEntityPart, BlockEntityTickEvent, BlockEntityTickReply, BlockEntityTicksEvent, BlockPart,
     BlockShapeKind, BlockUpdateFlags, ClientHost, ClipBlock, ClipFluid, Command, CommandArgumentValue,
-    CommandSource, ComponentId, CubeFace, EntityRef, EntityRenderer, EntityRenderState, EntityTickPostEvent,
+    CommandSource, ComponentId, EntityRef, EntityRenderer, EntityRenderState, EntityTickPostEvent,
     EquipmentSlot, FinalizeSpawnEvent, Flow, GameRuleValue, GuiRenderPostEvent, Hand, Host, HostBlockStates,
     HostSide, Hooks, IPayloadContext, Identifier, InteractionResult, ItemDrop, ItemPart, ItemResource, ItemStack,
     LevelRandomHost, LevelRef, LivingDropsEvent, LivingEntityUseItemFinishEvent,
@@ -812,6 +814,92 @@ enum CustomMob {
     Zombie004,
 }
 
+struct MobAssets {
+    root: ModelPart,
+    anims: Vec<(String, mod_api::KeyframeAnimation)>,
+}
+
+impl MobAssets {
+    fn new(mesh: mod_api::MeshDefinition, defs: &'static [render_models::AnimDef]) -> Self {
+        let root = mod_api::LayerDefinition::create(mesh, 64, 64).bake_root();
+        let anims = defs
+            .iter()
+            .map(|d| {
+                let mut bones: Vec<(String, Vec<mod_api::AnimationChannel>)> = Vec::new();
+                for ch in d.channels {
+                    let target = match ch.target {
+                        render_models::AnimTarget::POS => mod_api::AnimationTarget::Position,
+                        render_models::AnimTarget::ROT => mod_api::AnimationTarget::Rotation,
+                        render_models::AnimTarget::SCALE => mod_api::AnimationTarget::Scale,
+                    };
+                    let keyframes = ch
+                        .keys
+                        .iter()
+                        .map(|k| mod_api::Keyframe {
+                            time: k[0],
+                            pre: [k[1], k[2], k[3]],
+                            post: [k[1], k[2], k[3]],
+                            interpolation: mod_api::Interpolation::Linear,
+                        })
+                        .collect::<Vec<_>>();
+                    let channel = mod_api::AnimationChannel { target, keyframes };
+                    if let Some((_, list)) = bones.iter_mut().find(|(b, _)| b == ch.bone) {
+                        list.push(channel);
+                    } else {
+                        bones.push((ch.bone.to_string(), vec![channel]));
+                    }
+                }
+                let holder = mod_api::AnimationHolder {
+                    id: Identifier::parse(&format!("zombie_apocalypse:{}", d.name.to_lowercase())).expect("anim id"),
+                    length: d.length,
+                    looping: d.looping,
+                    bones,
+                    types: Vec::new(),
+                };
+                let baked = holder.bake(&root).expect("bake animation");
+                (d.name.to_string(), baked)
+            })
+            .collect();
+        Self { root, anims }
+    }
+
+    fn anim(&self, name: &str) -> Option<&mod_api::KeyframeAnimation> {
+        self.anims.iter().find(|(n, _)| n == name).map(|(_, a)| a)
+    }
+}
+
+static ASSETS_001: LazyLock<MobAssets> =
+    LazyLock::new(|| MobAssets::new(render_models::model_zombie001(), render_models::ANIMS_ZOMBIE001));
+static ASSETS_002: LazyLock<MobAssets> =
+    LazyLock::new(|| MobAssets::new(render_models::model_zombie002(), render_models::ANIMS_ZOMBIE002));
+static ASSETS_003: LazyLock<MobAssets> =
+    LazyLock::new(|| MobAssets::new(render_models::model_zombie003(), render_models::ANIMS_ZOMBIE003));
+static ASSETS_004: LazyLock<MobAssets> =
+    LazyLock::new(|| MobAssets::new(render_models::model_zombie004(), render_models::ANIMS_ZOMBIE004));
+static ASSETS_WORMS: LazyLock<MobAssets> =
+    LazyLock::new(|| MobAssets::new(render_models::model_worms(), render_models::ANIMS_WORMS));
+
+/// 客户端记录每只蠕虫的上次可见 age 与钻出动画起点 age：隐藏期间引擎不调用渲染，重新出现即视为钻出。
+static WORM_CLIENT: LazyLock<Mutex<HashMap<u32, (f32, f32)>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn worm_emerge_start(id: u32, age: f32) -> f32 {
+    let Ok(mut map) = WORM_CLIENT.lock() else { return age; };
+    if map.len() > 256 {
+        map.retain(|_, (last, _)| (age - *last).abs() < 2.0);
+    }
+    if let Some((last, start)) = map.get_mut(&id) {
+        if *last <= age && age - *last <= 1.5 {
+            *last = age;
+            return *start;
+        }
+        *last = age;
+        *start = age;
+        return age;
+    }
+    map.insert(id, (age, age));
+    age
+}
+
 struct CustomMobRenderer(CustomMob);
 
 impl CustomMobRenderer {
@@ -825,13 +913,14 @@ impl CustomMobRenderer {
         }
     }
 
-    fn box_part(&self, draw: &mut dyn BlockEntityDrawContext, from: [f32; 3], to: [f32; 3], uv: [f32; 4]) {
-        let tex = self.tex();
-        // cube 的坐标单位是 1/16 格（模型元素 texel），UV 整张图 0..16
-        let scale = |p: [f32; 3]| [p[0] * 16.0, p[1] * 16.0, p[2] * 16.0];
-        let face = CubeFace::new(tex).with_uv([uv[0] * 4.0, uv[1] * 4.0, uv[2] * 4.0, uv[3] * 4.0]);
-        let faces = [Some(face); 6];
-        let _ = draw.cube(scale(from), scale(to), faces, 0xFFFF_FFFF);
+    fn assets(&self) -> &'static MobAssets {
+        match self.0 {
+            CustomMob::Worms => &ASSETS_WORMS,
+            CustomMob::Zombie001 => &ASSETS_001,
+            CustomMob::Zombie002 => &ASSETS_002,
+            CustomMob::Zombie003 => &ASSETS_003,
+            CustomMob::Zombie004 => &ASSETS_004,
+        }
     }
 }
 
@@ -843,102 +932,55 @@ impl EntityRenderer for CustomMobRenderer {
     ) -> Result<(), String> {
         draw.rotate_about([0.0, 1.0, 0.0], -entity.yaw, [0.0, 0.0, 0.0]);
         let living = entity.living.as_ref();
-        let walk = living.map(|l| l.walk_animation_pos).unwrap_or(0.0);
-        let speed = living.map(|l| l.walk_animation_speed).unwrap_or(0.0);
-        let swing = if speed > 0.001 && living.map(|l| l.death_time <= 0.0).unwrap_or(true) {
-            ((walk * 0.6662).cos() * 1.4 * speed * 0.75).to_degrees()
-        } else {
-            0.0
-        };
         if let Some(l) = living {
             if l.death_time > 0.0 {
+                // 原版 LivingEntityRenderer.setupRotations 的倒地：绕 Z 轴在 20 tick 内翻倒
                 let t = (l.death_time / 20.0).clamp(0.0, 1.0);
                 draw.rotate_about([0.0, 0.0, 1.0], 90.0 * t, [0.0, 0.15, 0.0]);
             }
         }
-        match self.0 {
-            CustomMob::Zombie001 => {
-                // 无头驼背人形：腿、前倾躯干、垂臂、骨刺
-                draw.push();
-                draw.rotate_about([1.0, 0.0, 0.0], swing, [-0.14, 0.78, 0.0]);
-                self.box_part(draw, [-0.24, 0.0, -0.12], [-0.04, 0.78, 0.12], [0.0, 0.0, 1.0, 2.0]);
-                draw.pop();
-                draw.push();
-                draw.rotate_about([1.0, 0.0, 0.0], -swing, [0.14, 0.78, 0.0]);
-                self.box_part(draw, [0.04, 0.0, -0.12], [0.24, 0.78, 0.12], [1.0, 0.0, 2.0, 2.0]);
-                draw.pop();
-                self.box_part(draw, [-0.25, 0.62, 0.02], [0.25, 1.26, 0.52], [0.0, 0.0, 2.0, 2.0]);
-                draw.push();
-                draw.rotate_about([1.0, 0.0, 0.0], -swing, [-0.345, 1.12, 0.36]);
-                self.box_part(draw, [-0.42, 0.66, 0.26], [-0.27, 1.12, 0.46], [2.0, 0.0, 3.0, 1.5]);
-                draw.pop();
-                draw.push();
-                draw.rotate_about([1.0, 0.0, 0.0], swing, [0.345, 1.12, 0.36]);
-                self.box_part(draw, [0.27, 0.66, 0.26], [0.42, 1.12, 0.46], [2.0, 0.0, 3.0, 1.5]);
-                draw.pop();
-                self.box_part(draw, [-0.28, 1.12, 0.40], [-0.16, 1.38, 0.52], [0.0, 2.0, 0.6, 3.0]);
-                self.box_part(draw, [0.16, 1.12, 0.40], [0.28, 1.38, 0.52], [0.0, 2.0, 0.6, 3.0]);
-                self.box_part(draw, [-0.10, 1.24, 0.26], [0.10, 1.46, 0.46], [0.0, 2.0, 0.8, 3.2]);
+        let assets = self.assets();
+        let mut root = assets.root.clone();
+        let age = entity.age;
+        // 顺序对齐原版 setAngles：先重置姿势（clone 即重置），再 STILL → WALK → DEATH。
+        if let Some(still) = assets.anim("STILL") {
+            let mut state = mod_api::AnimationState::new();
+            state.start(0);
+            still.apply(&mut root, &state, age);
+        }
+        if let Some(l) = living {
+            if l.walk_animation_speed > 0.001 && l.death_time <= 0.0 {
+                if let Some(walk) = assets.anim("WALK") {
+                    walk.apply_walk(&mut root, l.walk_animation_pos, l.walk_animation_speed, 2.0, 2.5);
+                }
             }
-            CustomMob::Zombie002 => {
-                // 大头跳跃丧尸
-                draw.push();
-                draw.rotate_about([1.0, 0.0, 0.0], swing, [-0.09, 0.62, 0.0]);
-                self.box_part(draw, [-0.16, 0.0, -0.12], [-0.02, 0.62, 0.12], [0.0, 0.0, 0.8, 1.6]);
-                draw.pop();
-                draw.push();
-                draw.rotate_about([1.0, 0.0, 0.0], -swing, [0.09, 0.62, 0.0]);
-                self.box_part(draw, [0.02, 0.0, -0.12], [0.16, 0.62, 0.12], [0.0, 0.0, 0.8, 1.6]);
-                draw.pop();
-                self.box_part(draw, [-0.2, 0.5, -0.2], [0.2, 0.9, 0.2], [0.0, 1.0, 1.5, 2.0]);
-                self.box_part(draw, [-0.42, 0.78, -0.38], [0.42, 1.5, 0.38], [0.0, 0.0, 2.0, 2.0]);
-                draw.push();
-                draw.rotate_about([1.0, 0.0, 0.0], -swing, [-0.45, 1.28, -0.04]);
-                self.box_part(draw, [-0.5, 1.0, -0.22], [-0.4, 1.28, 0.14], [0.0, 2.0, 0.5, 3.0]);
-                draw.pop();
-                draw.push();
-                draw.rotate_about([1.0, 0.0, 0.0], swing, [0.45, 1.28, -0.04]);
-                self.box_part(draw, [0.4, 1.0, -0.22], [0.5, 1.28, 0.14], [0.0, 2.0, 0.5, 3.0]);
-                draw.pop();
-            }
-            CustomMob::Zombie003 | CustomMob::Zombie004 => {
-                // 多肢体瘦高怪：瘦长腿、窄躯干、四条前伸肢体、头与骨刺
-                draw.push();
-                draw.rotate_about([1.0, 0.0, 0.0], swing, [-0.12, 1.05, 0.0]);
-                self.box_part(draw, [-0.20, 0.0, -0.10], [-0.04, 1.05, 0.10], [0.0, 0.0, 0.7, 2.0]);
-                draw.pop();
-                draw.push();
-                draw.rotate_about([1.0, 0.0, 0.0], -swing, [0.12, 1.05, 0.0]);
-                self.box_part(draw, [0.04, 0.0, -0.10], [0.20, 1.05, 0.10], [0.0, 0.0, 0.7, 2.0]);
-                draw.pop();
-                self.box_part(draw, [-0.24, 0.95, -0.12], [0.24, 1.62, 0.16], [0.0, 1.0, 1.6, 2.2]);
-                draw.push();
-                draw.rotate_about([1.0, 0.0, 0.0], -swing, [-0.33, 1.55, 0.16]);
-                self.box_part(draw, [-0.40, 1.05, 0.06], [-0.26, 1.55, 0.26], [0.0, 0.0, 0.6, 1.4]);
-                draw.pop();
-                draw.push();
-                draw.rotate_about([1.0, 0.0, 0.0], swing, [0.33, 1.55, 0.16]);
-                self.box_part(draw, [0.26, 1.05, 0.06], [0.40, 1.55, 0.26], [0.0, 0.0, 0.6, 1.4]);
-                draw.pop();
-                draw.push();
-                draw.rotate_about([1.0, 0.0, 0.0], swing * 0.7, [-0.30, 1.05, 0.18]);
-                self.box_part(draw, [-0.36, 0.62, 0.10], [-0.24, 1.05, 0.26], [0.0, 0.0, 0.5, 1.2]);
-                draw.pop();
-                draw.push();
-                draw.rotate_about([1.0, 0.0, 0.0], -swing * 0.7, [0.30, 1.05, 0.18]);
-                self.box_part(draw, [0.24, 0.62, 0.10], [0.36, 1.05, 0.26], [0.0, 0.0, 0.5, 1.2]);
-                draw.pop();
-                self.box_part(draw, [-0.32, 1.66, -0.28], [0.32, 2.30, 0.28], [0.0, 0.0, 1.8, 1.8]);
-                self.box_part(draw, [-0.12, 2.18, 0.10], [0.12, 2.46, 0.26], [0.0, 2.0, 0.8, 2.8]);
-            }
-            CustomMob::Worms => {
-                let wiggle = (entity.age * 0.35).sin() * 0.06;
-                self.box_part(draw, [-0.16, 0.02, 0.12 + wiggle], [0.16, 0.26, 0.42 + wiggle], [0.0, 0.0, 1.0, 1.0]);
-                self.box_part(draw, [-0.13, 0.04, -0.12 + wiggle], [0.13, 0.24, 0.12 + wiggle], [0.0, 0.0, 0.8, 0.8]);
-                self.box_part(draw, [-0.10, 0.05, -0.34 + wiggle], [0.10, 0.22, -0.12 + wiggle], [0.0, 0.0, 0.6, 0.6]);
-                self.box_part(draw, [-0.08, 0.06, -0.52 + wiggle], [0.08, 0.20, -0.34 + wiggle], [0.0, 0.0, 0.4, 0.4]);
+            if l.death_time > 0.0 {
+                if let Some(death) = assets.anim("DEATH") {
+                    let mut state = mod_api::AnimationState::new();
+                    state.start((age - l.death_time).max(0.0) as i32);
+                    death.apply(&mut root, &state, age);
+                }
             }
         }
+        if matches!(self.0, CustomMob::Worms) {
+            let start = worm_emerge_start(entity.id, age);
+            if age - start < 1.0 {
+                if let Some(crawl) = assets.anim("CRAWL_UP") {
+                    let mut state = mod_api::AnimationState::new();
+                    state.start(start as i32);
+                    crawl.apply(&mut root, &state, age);
+                }
+            }
+        }
+        draw.push();
+        // 等价 LivingEntityRenderer：翻转到模型坐标并落到脚底
+        draw.scale([1.0, -1.0, -1.0]);
+        draw.translate([0.0, -1.501, 0.0]);
+        if !draw.model_part(&root, self.tex(), 0xFFFF_FFFF) {
+            draw.pop();
+            return Err(format!("missing model texture {}", self.tex()));
+        }
+        draw.pop();
         Ok(())
     }
 }

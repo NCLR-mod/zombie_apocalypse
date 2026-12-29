@@ -1,7 +1,7 @@
 ﻿id = "zombie_apocalypse"
 name = "惊变一百天"
-version = "0.2.2"
-description = "惊变一百天 0.2.2 难度强化：补全所有刷怪原因的怪物拦截（刷怪笼除外）、第1天自然禁刷与002白天半概率刷出、丧尸白昼自然生成、尸潮每tick计时与补刷/可拾取装备、蠕虫双份血块与抢夺掉落、感染爆发连续散布并追击、医疗台改用酿造台贴图动画、泰文完整本地化。"
+version = "0.2.3"
+description = "惊变一百天 0.2.3 视觉还原：5 只自定义丧尸改用参考模组 1:1 的精确方块模型与贴图 UV，并移植关键帧动画（待机/行走/死亡/蠕虫钻出），死亡翻倒与蠕虫钻出过渡按原版渲染流程播放。"
 authors = ["NCLR community"]
 credits = "玩法参考惊变一百天整合包及 Zombie Apocalypses、ZenXArch's Zombie Apocalypse 的开源规则。"
 api = "0.2"
@@ -10,5 +10,5 @@ capabilities = ["registries"]
 wasm_memory_mib = 128
 
 [wasm]
-sha512 = "8655f352cd1605587cfd2a2488fe65d8cbabf065c66467910ccdb647a6b303f28d91fd048d460a2390e7eeb186716278e744acdf3ba5796eb8bc4dcc63c54b18"
+sha512 = "255e79b5eeefb7410cfb0330b3a3a97cee8707d6e53ccd24dc65236547f6e70a549fdb5e7911e72d7658bf3cef081cde2d5fe875793846d7644ab5a63d1d7a03"
 toolchain = "1.99.1 58cf8f9c35b355199727627d07ae34a4e2846d67"
