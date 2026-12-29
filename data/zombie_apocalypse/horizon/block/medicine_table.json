@@ -1,8 +1,9 @@
 {
   "template": "minecraft:brewing_stand",
   "properties": {
-    "hardness": 3.5,
-    "explosion_resistance": 6.0,
-    "sounds": "minecraft:metal"
+    "hardness": 2.5,
+    "explosion_resistance": 2.5,
+    "sounds": "minecraft:crafting_table",
+    "occludes": false
   }
 }

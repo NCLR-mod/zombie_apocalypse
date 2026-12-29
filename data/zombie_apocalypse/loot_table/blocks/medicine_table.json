@@ -8,13 +8,7 @@
           "type": "minecraft:item",
           "name": "zombie_apocalypse:medicine_table"
         }
-      ],
-      "conditions": [
-        {
-          "condition": "minecraft:survives_explosion"
-        }
       ]
     }
-  ],
-  "random_sequence": "zombie_apocalypse:blocks/medicine_table"
+  ]
 }

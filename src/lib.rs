@@ -8,7 +8,7 @@ use horizon_core::nbt::Compound;
 use mod_api::ModelPart;
 mod render_models;
 use mod_api::{
-    ActiveEffect, BlockEntityDrawContext, BlockEntityPart, BlockEntityTickEvent, BlockEntityTickReply, BlockEntityTicksEvent, BlockPart,
+    ActiveEffect, BlockEntityDrawContext, BuildCreativeModeTabContentsEvent, EntitySizeEvent, BlockEntityPart, BlockEntityTickEvent, BlockEntityTickReply, BlockEntityTicksEvent, BlockPart,
     BlockShapeKind, BlockUpdateFlags, ClientHost, ClipBlock, ClipFluid, Command, CommandArgumentValue,
     CommandSource, ComponentId, EntityRef, EntityRenderer, EntityRenderState, EntityTickPostEvent,
     EquipmentSlot, FinalizeSpawnEvent, Flow, GameRuleValue, GuiRenderPostEvent, Hand, Host, HostBlockStates,
@@ -23,12 +23,16 @@ use mod_api::{
 };
 
 const HUD_CHANNEL: &str = "zombie_apocalypse:hud";
+const SWING_CHANNEL: &str = "zombie_apocalypse:swing";
 const INFECTION_ID: &str = "zombie_apocalypse:infection";
 
 static RNG: AtomicU64 = AtomicU64::new(0x2E5A_43D2_9B17_1C0B);
 static SERVER_TICK: AtomicU64 = AtomicU64::new(0);
 static HUD_TOKEN: Mutex<Option<ToClient<HudState>>> = Mutex::new(None);
 static HUD: Mutex<Option<HudState>> = Mutex::new(None);
+static SWING_TOKEN: Mutex<Option<ToClient<SwingState>>> = Mutex::new(None);
+static CLIENT_SWINGS: LazyLock<Mutex<HashSet<u32>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
+static CLIENT_ATTACKS: LazyLock<Mutex<HashMap<u32, f32>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
 #[derive(Clone, Debug, PayloadCodec)]
 struct HudState {
@@ -40,6 +44,11 @@ struct HudState {
     moon_night: bool,
     infected_secs: i32,
     horde_active: bool,
+}
+
+#[derive(Clone, Debug, PayloadCodec)]
+struct SwingState {
+    entity_id: i32,
 }
 
 impl HudState {
@@ -115,6 +124,7 @@ struct Runtime {
     creeper_adjusted: HashSet<u32>,
     worms: HashMap<u32, WormState>,
     langs: HashMap<u128, String>,
+    pending_swings: Vec<u32>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -148,6 +158,7 @@ impl Runtime {
             creeper_adjusted: HashSet::new(),
             worms: HashMap::new(),
             langs: HashMap::new(),
+            pending_swings: Vec::new(),
         }
     }
 }
@@ -323,7 +334,7 @@ fn player_lang(uuid: u128) -> String {
         .langs
         .get(&uuid)
         .cloned()
-        .unwrap_or_else(|| "zh".to_owned())
+        .unwrap_or_else(|| "en".to_owned())
 }
 
 fn stage_desc_en(stage: i32) -> &'static str {
@@ -481,9 +492,8 @@ fn cured_text(lang: &str) -> &'static str {
 
 fn language_name(lang: &str) -> &'static str {
     match lang {
-        "en" => "English",
         "th" => "ไทย",
-        _ => "中文",
+        _ => "English",
     }
 }
 
@@ -924,6 +934,44 @@ impl CustomMobRenderer {
     }
 }
 
+impl CustomMobRenderer {
+    /// 服务端在丧尸近战命中时下发 swing 负载；这里把它换成该实体的攻击动画起点 age。
+    fn attack_elapsed(&self, entity_id: u32, age: f32) -> Option<f32> {
+        let mut starts = CLIENT_ATTACKS.lock().unwrap();
+        if starts.len() > 256 {
+            starts.retain(|_, s| *s <= age + 1.0 && age - *s < 2.0);
+        }
+        let mut start = starts.get(&entity_id).copied();
+        let mut swings = CLIENT_SWINGS.lock().unwrap();
+        if swings.len() > 512 {
+            swings.clear();
+        }
+        if swings.remove(&entity_id) {
+            starts.insert(entity_id, age);
+            start = Some(age);
+        }
+        match start {
+            Some(s) if *(&age) >= s && age - s < 1.0 => Some(age - s),
+            Some(_) => {
+                starts.remove(&entity_id);
+                None
+            }
+            None => None,
+        }
+    }
+
+    /// 参考本模组各 ATTACK 关键帧动画的时长（秒），对应 render_models 中的 AnimDef.length。
+    fn attack_seconds(&self) -> f32 {
+        match self.0 {
+            CustomMob::Zombie001 => 0.4583,
+            CustomMob::Zombie002 => 0.7083,
+            CustomMob::Zombie003 => 0.3378,
+            CustomMob::Zombie004 => 0.3378,
+            CustomMob::Worms => 0.5,
+        }
+    }
+}
+
 impl EntityRenderer for CustomMobRenderer {
     fn submit(
         &self,
@@ -942,33 +990,63 @@ impl EntityRenderer for CustomMobRenderer {
         let assets = self.assets();
         let mut root = assets.root.clone();
         let age = entity.age;
-        // 顺序对齐原版 setAngles：先重置姿势（clone 即重置），再 STILL → WALK → DEATH。
-        if let Some(still) = assets.anim("STILL") {
-            let mut state = mod_api::AnimationState::new();
-            state.start(0);
-            still.apply(&mut root, &state, age);
-        }
-        if let Some(l) = living {
-            if l.walk_animation_speed > 0.001 && l.death_time <= 0.0 {
-                if let Some(walk) = assets.anim("WALK") {
-                    walk.apply_walk(&mut root, l.walk_animation_pos, l.walk_animation_speed, 2.0, 2.5);
+        let dead = living.map(|l| l.death_time > 0.0).unwrap_or(false);
+        let attack = if dead { None } else { self.attack_elapsed(entity.id, age) };
+        let attack_len = self.attack_seconds();
+        let apply_attack = |root: &mut ModelPart, attack: Option<f32>| {
+            if let Some(elapsed) = attack {
+                if elapsed < attack_len {
+                    if let Some(anim) = assets.anim("ATTACK") {
+                        let mut state = mod_api::AnimationState::new();
+                        state.start((age - elapsed).round() as i32);
+                        anim.apply(root, &state, age);
+                    }
                 }
             }
-            if l.death_time > 0.0 {
-                if let Some(death) = assets.anim("DEATH") {
-                    let mut state = mod_api::AnimationState::new();
-                    state.start((age - l.death_time).max(0.0) as i32);
-                    death.apply(&mut root, &state, age);
-                }
-            }
-        }
+        };
         if matches!(self.0, CustomMob::Worms) {
+            // 参考蠕虫顺序：CRAWL_UP → WALK → ATTACK → STILL；隐藏时不渲染。
             let start = worm_emerge_start(entity.id, age);
-            if age - start < 1.0 {
-                if let Some(crawl) = assets.anim("CRAWL_UP") {
-                    let mut state = mod_api::AnimationState::new();
-                    state.start(start as i32);
-                    crawl.apply(&mut root, &state, age);
+            if let Some(crawl) = assets.anim("CRAWL_UP") {
+                let mut state = mod_api::AnimationState::new();
+                state.start(start.round() as i32);
+                crawl.apply(&mut root, &state, age);
+            }
+            if let Some(l) = living {
+                if l.walk_animation_speed > 0.001 && l.death_time <= 0.0 {
+                    if let Some(walk) = assets.anim("WALK") {
+                        walk.apply_walk(&mut root, l.walk_animation_pos, l.walk_animation_speed, 2.0, 2.5);
+                    }
+                }
+            }
+            apply_attack(&mut root, attack);
+            if let Some(still) = assets.anim("STILL") {
+                let mut state = mod_api::AnimationState::new();
+                state.start(0);
+                still.apply(&mut root, &state, age);
+            }
+        } else {
+            // 参考人形顺序（重置姿势后）：WALK → STILL → ATTACK → DEATH。
+            if let Some(l) = living {
+                if l.walk_animation_speed > 0.001 && l.death_time <= 0.0 {
+                    if let Some(walk) = assets.anim("WALK") {
+                        walk.apply_walk(&mut root, l.walk_animation_pos, l.walk_animation_speed, 2.0, 2.5);
+                    }
+                }
+            }
+            if let Some(still) = assets.anim("STILL") {
+                let mut state = mod_api::AnimationState::new();
+                state.start(0);
+                still.apply(&mut root, &state, age);
+            }
+            apply_attack(&mut root, attack);
+            if dead {
+                if let Some(l) = living {
+                    if let Some(death) = assets.anim("DEATH") {
+                        let mut state = mod_api::AnimationState::new();
+                        state.start((age - l.death_time).round() as i32);
+                        death.apply(&mut root, &state, age);
+                    }
                 }
             }
         }
@@ -1215,6 +1293,32 @@ impl MenuPart for MedicineMenuPart {
 #[derive(Default)]
 struct ZombieApocalypse;
 
+fn broadcast_swings(host: &mut dyn ServerHost, players: &[PlayerRef]) {
+    let swings: Vec<u32> = {
+        let mut rt = RUNTIME.lock().unwrap();
+        std::mem::take(&mut rt.pending_swings)
+    };
+    if swings.is_empty() {
+        return;
+    }
+    let token = SWING_TOKEN.lock().unwrap().clone();
+    let Some(token) = token else { return };
+    for id in swings {
+        let Some(entity) = host.entity(id) else { continue };
+        let Some(pos) = entity.position(host) else { continue };
+        let Some(elevel) = entity.level(host) else { continue };
+        for p in players {
+            let Some(pp) = p.entity().position(host) else { continue };
+            if p.level(host) != Some(elevel) {
+                continue;
+            }
+            let d2 = (pp[0] - pos[0]).powi(2) + (pp[1] - pos[1]).powi(2) + (pp[2] - pos[2]).powi(2);
+            if d2 <= 64.0 * 64.0 {
+                let _ = token.send(host, *p, &SwingState { entity_id: id as i32 });
+            }
+        }
+    }
+}
 #[mod_api::horizon_mod]
 impl Hooks for ZombieApocalypse {
     fn register(&self, registrar: &mut dyn Registrar, _cx: &RegistrationContext) {
@@ -1248,6 +1352,20 @@ impl Hooks for ZombieApocalypse {
             },
         );
         *HUD_TOKEN.lock().unwrap() = Some(token);
+        let swing_token = view.play_to_client_typed(
+            PayloadId(SWING_CHANNEL.to_owned()),
+            |value: SwingState, _cx: &mut dyn IPayloadContext| {
+                if value.entity_id >= 0 {
+                    let mut swings = CLIENT_SWINGS.lock().unwrap();
+            if swings.len() > 512 {
+                swings.clear();
+            }
+            swings.insert(value.entity_id as u32);
+                }
+                Ok(())
+            },
+        );
+        *SWING_TOKEN.lock().unwrap() = Some(swing_token);
     }
 
     fn right_click_block(&self, side: HostSide<'_>, event: &mut RightClickBlockEvent<'_>) -> Flow {
@@ -1277,8 +1395,6 @@ impl Hooks for ZombieApocalypse {
     }
 
     fn register_commands(&self, _host: &mut dyn ServerHost, event: &mut RegisterCommandsEvent<'_>) {
-        event.commands.push(Command::new("jibian info"));
-        event.commands.push(Command::new("jibian setday <day:integer>"));
         event.commands.push(Command::new("zombie"));
         event.commands.push(Command::new("zombie lang <lang:text>"));
     }
@@ -1310,13 +1426,45 @@ impl Hooks for ZombieApocalypse {
         );
     }
 
+    fn entity_size(&self, host: &dyn Host, event: &mut EntitySizeEvent<'_>) {
+        let Some(key) = event.entity.kind(host) else { return };
+        let kind = key.id(host);
+        let (w, h, eye) = match kind.as_str() {
+            "zombie_apocalypse:zombie_001"
+            | "zombie_apocalypse:zombie_002"
+            | "zombie_apocalypse:zombie_003"
+            | "zombie_apocalypse:zombie_004" => (0.8_f32, 2.0_f32, 1.7_f32),
+            "zombie_apocalypse:zombie_worms" => (0.6_f32, 0.5_f32, 0.425_f32),
+            _ => return,
+        };
+        event.size[0] = w;
+        event.size[1] = h;
+        event.size[2] = eye;
+    }
+
+    fn build_creative_mode_tab_contents(
+        &self,
+        host: &mut dyn ClientHost,
+        event: &mut BuildCreativeModeTabContentsEvent<'_>,
+    ) {
+        if event.tab != "minecraft:functional_blocks" {
+            return;
+        }
+        if event.items.iter().any(|s| item_id(host, s) == "zombie_apocalypse:medicine_table") {
+            return;
+        }
+        if let Some(stack) = item_stack(host, "zombie_apocalypse:medicine_table") {
+            event.items.push(stack);
+        }
+    }
+
     fn run_mod_command(&self, host: &mut dyn ServerHost, event: &mut RunModCommandEvent<'_>) -> Flow {
         let literals = &event.command.literals;
         if literals.first().map(String::as_str) == Some("zombie") {
             let player = match event.source {
                 CommandSource::Player { player, .. } => *player,
                 _ => {
-                    let _ = host.commands().feedback(Text::literal("§7Usage: /zombie <en|th|zh>"));
+                    let _ = host.commands().feedback(Text::literal("§7Usage: /zombie <en|th>"));
                     return Flow::Cancel;
                 }
             };
@@ -1324,7 +1472,12 @@ impl Hooks for ZombieApocalypse {
             let sub = literals.get(1).map(String::as_str).unwrap_or("");
             if sub.is_empty() {
                 let lang = player_lang(uuid);
-                let _ = host.commands().feedback(Text::literal(format!("§7Current language: {}", language_name(&lang))));
+                let msg = if lang == "th" {
+                    "§7ภาษาปัจจุบัน: ภาษาไทย"
+                } else {
+                    "§7Current language: English"
+                };
+                let _ = host.commands().feedback(Text::literal(msg));
                 return Flow::Cancel;
             }
             if sub == "lang" {
@@ -1332,87 +1485,23 @@ impl Hooks for ZombieApocalypse {
                     Some(CommandArgumentValue::String(v)) => v.to_lowercase(),
                     _ => String::new(),
                 };
-                if matches!(arg.as_str(), "en" | "th" | "zh") {
+                if matches!(arg.as_str(), "en" | "th") {
                     RUNTIME.lock().unwrap().langs.insert(uuid, arg.clone());
-                    let msg = if arg == "zh" {
-                        "§a语言已切换为中文！"
-                    } else if arg == "th" {
-                        "§aLanguage switched to Thai!"
+                    let msg = if arg == "th" {
+                        "§aเปลี่ยนภาษาเป็นภาษาไทยแล้ว!"
                     } else {
                         "§aLanguage switched to English!"
                     };
                     let _ = host.commands().feedback(Text::literal(msg));
                 } else {
-                    let _ = host.commands().feedback(Text::literal("§7Usage: /zombie lang <en|th|zh>"));
+                    let _ = host.commands().feedback(Text::literal("§7Usage: /zombie <en|th>"));
                 }
                 return Flow::Cancel;
             }
-            let _ = host.commands().feedback(Text::literal("§7Usage: /zombie <en|th|zh>"));
+            let _ = host.commands().feedback(Text::literal("§7Usage: /zombie <en|th>"));
             return Flow::Cancel;
         }
-        if literals.first().map(String::as_str) != Some("jibian") {
-            return Flow::Continue;
-        }
-        let sub = literals.get(1).map(String::as_str).unwrap_or("");
-        let player = match event.source {
-            CommandSource::Player { player, .. } => *player,
-            _ => {
-                let _ = host.commands().feedback(Text::literal("请在游戏内以玩家身份执行 /jibian。"));
-                return Flow::Cancel;
-            }
-        };
-        let Some(level) = player.level(host) else {
-            let _ = host.commands().feedback(Text::literal("无法读取当前世界时间。"));
-            return Flow::Cancel;
-        };
-        let Some(day_time) = level.day_time(host) else {
-            let _ = host.commands().feedback(Text::literal("无法读取当前世界时间。"));
-            return Flow::Cancel;
-        };
-        let day = day_from_time(day_time);
-        let stage = stage_for_day(day);
-        let seed = level.seed(host).unwrap_or(0);
-        let moon = moon_for_day(seed, day);
-        match sub {
-            "info" => {
-                let msg = format!(
-                    "惊变一百天：第 {} 天，阶段 {}「{}」：{}｜{}｜下次尸潮：{}",
-                    day,
-                    stage,
-                    stage_name(stage),
-                    stage_desc(stage),
-                    moon.map(|m| format!("今晚{}（{}）", m.name(), m.desc()))
-                        .unwrap_or_else(|| "今晚无特殊月亮".to_owned()),
-                    RUNTIME.lock().unwrap().horde.info()
-                );
-                let _ = host.commands().feedback(Text::literal(msg));
-            }
-            "setday" => {
-                let Some(CommandArgumentValue::Integer(target_day)) = event.command.argument("day") else {
-                    let _ = host.commands().feedback(Text::literal("用法：/jibian setday <天数>"));
-                    return Flow::Cancel;
-                };
-                if player.permission_level(host).unwrap_or(0) < 2 {
-                    let _ = host.commands().feedback(Text::literal("需要管理员权限才能修改天数。"));
-                    return Flow::Cancel;
-                }
-                let target = i64::from((*target_day).clamp(1, 100_000));
-                let new_time = (target - 1) * 24000 + tick_of_day(day_time);
-                if level.set_clock_time(host, new_time) {
-                    let _ = host.commands().feedback(Text::literal(format!(
-                        "已将世界日期设为第 {} 天（阶段「{}」）。",
-                        target,
-                        stage_name(stage_for_day(target))
-                    )));
-                } else {
-                    let _ = host.commands().feedback(Text::literal("修改天数失败：当前维度没有可设置的主时钟。"));
-                }
-            }
-            _ => {
-                let _ = host.commands().feedback(Text::literal("用法：/jibian info 或 /jibian setday <天数>"));
-            }
-        }
-        Flow::Cancel
+        Flow::Continue
     }
 
     fn mob_spawn_placement_check(&self, host: &dyn Host, event: &mut MobSpawnPlacementCheckEvent<'_>) {
@@ -1485,7 +1574,15 @@ impl Hooks for ZombieApocalypse {
         if stage >= 2 && kind != "zombie_apocalypse:zombie_worms" {
             entity.set_glowing(host, true);
         }
-        let _ = entity.extinguish_fire(host);
+        // 参考 003/004 覆写 isAffectedByDaylight() = false；蠕虫继承蠹虫也不怕日光。
+        // 001/002 保持原版僵尸的白天燃烧。
+        if matches!(
+            kind.as_str(),
+            "zombie_apocalypse:zombie_003" | "zombie_apocalypse:zombie_004" | "zombie_apocalypse:zombie_worms"
+        ) && !entity.is_in_lava(host).unwrap_or(false)
+        {
+            let _ = entity.extinguish_fire(host);
+        }
     }
 
     fn living_experience_drop(&self, host: &mut dyn ServerHost, event: &mut LivingExperienceDropEvent<'_>) -> Flow {
@@ -1573,12 +1670,16 @@ impl Hooks for ZombieApocalypse {
             Err(_) => return Flow::Continue,
         };
         let mut rt = RUNTIME.lock().unwrap();
+        let attacker_id = attacker as u32;
+        if !rt.zombie_ids.contains(&attacker_id) {
+            return Flow::Continue;
+        }
+        if rt.pending_swings.len() < 128 {
+            rt.pending_swings.push(attacker_id);
+        }
         let Some(uuid) = rt.player_entities.get(&victim_eid).copied() else {
             return Flow::Continue;
         };
-        if !rt.zombie_ids.contains(&(attacker as u32)) {
-            return Flow::Continue;
-        }
         if rt.infected.contains(&uuid) || rt.pending_infect.contains(&uuid) {
             rt.infection_hits.insert(uuid, 0);
             return Flow::Continue;
@@ -1682,6 +1783,7 @@ impl Hooks for ZombieApocalypse {
                 rt.player_entities.insert(p.entity().id(), p.uuid());
             }
         }
+        broadcast_swings(host, &players);
         self.tick_infection(host, &players);
         self.tick_pending_clones(host);
         if now % 5 == 0 {
@@ -2101,7 +2203,6 @@ impl ZombieApocalypse {
                 if stage >= 2 {
                     e.set_glowing(host, true);
                 }
-                let _ = e.extinguish_fire(host);
 
                 // 寻找 16 格内最近玩家（同维度）
                 let mut nearest: Option<(f64, [f64; 3], PlayerRef)> = None;
