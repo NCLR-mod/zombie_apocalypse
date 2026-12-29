@@ -1,0 +1,14 @@
+﻿id = "zombie_apocalypse"
+name = "惊变一百天"
+version = "0.1.0"
+description = "惊变一百天玩法原生移植：按世界天数推进丧尸进化阶段（10天觉醒、20天结群、30天铁甲、40天武装、50天跳击、60天疾行、70天不朽、80天重装、90天自爆、100天终焉），自然刷怪只保留丧尸与苦力怕、丧尸不怕阳光且昼夜刷新，加入血月（红、黄、绿、蓝四种月相效果）、尸潮增援、感染与金苹果治疗、状态栏显示和调试命令。"
+authors = ["NCLR community"]
+credits = "玩法参考惊变一百天整合包及 Zombie Apocalypses、ZenXArch's Zombie Apocalypse 的开源规则。"
+api = "0.2"
+side = "both"
+capabilities = ["registries"]
+wasm_memory_mib = 128
+
+[wasm]
+sha512 = "e157750a4d56a66484feec8d1d5d61c1682ad27f6b9fc5c2ce3f3f022aedf2f95f6562a9f79ba08c06e4df243e3e764d25bc85571225ebcd99079988eeb92c54"
+toolchain = "1.99.1 58cf8f9c35b355199727627d07ae34a4e2846d67"
