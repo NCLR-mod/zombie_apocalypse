@@ -6,15 +6,18 @@ use std::sync::{Arc, LazyLock, Mutex};
 
 use horizon_core::nbt::Compound;
 use mod_api::{
-    ActiveEffect, BlockEntityDrawContext, BlockShapeKind, BlockUpdateFlags, ClientHost, Command,
-    CommandArgumentValue, CommandSource, CubeFace, EntityRef, EntityRenderer, EntityRenderState,
-    EntityTickPostEvent, EquipmentSlot, FinalizeSpawnEvent, Flow, GameRuleValue, GuiRenderPostEvent,
-    HostBlockStates, RegisterEntityRenderersEvent, Hand, Host, HostSide, Hooks, IPayloadContext, Identifier,
-    InteractionResult, ItemDrop, ItemPart, ItemStack, LevelRandomHost, LevelRef, LivingDropsEvent,
-    LivingEntityUseItemFinishEvent, LivingIncomingDamageEvent, LivingRef, MobSpawnPlacementCheckEvent,
-    PayloadCodec, PayloadId, PlayerRef, PotionBrewPreEvent, RegisterCommandsEvent, Registrar,
-    RegistrationContext, RunModCommandEvent, ServerHost, ServerStoppedEvent, ServerTickEvent,
-    ServerTickPhase, SettingSpec, SpawnCheck, SpawnReason, Text, ToClient, UseOnEvent,
+    ActiveEffect, BlockEntityDrawContext, BlockEntityPart, BlockEntityTickEvent, BlockEntityTickReply, BlockEntityTicksEvent, BlockPart,
+    BlockShapeKind, BlockUpdateFlags, ClientHost, ClipBlock, ClipFluid, Command, CommandArgumentValue,
+    CommandSource, CubeFace, EntityRef, EntityRenderer, EntityRenderState, EntityTickPostEvent,
+    EquipmentSlot, FinalizeSpawnEvent, Flow, GameRuleValue, GuiRenderPostEvent, Hand, Host, HostBlockStates,
+    HostSide, Hooks, IPayloadContext, Identifier, InteractionResult, ItemDrop, ItemPart, ItemStack,
+    LevelRandomHost, LevelRef, LivingDropsEvent, LivingEntityUseItemFinishEvent,
+    LivingExperienceDropEvent, LivingIncomingDamageEvent, LivingRef, MenuContainer, MenuPart, MenuSlotRulesEvent,
+    MobSpawnPlacementCheckEvent, ModContainer, PayloadCodec, PayloadId, PlayerRef, PotionBrewPreEvent,
+    RegisterCommandsEvent, RegisterEntityRenderersEvent, Registrar, RegistrationContext,
+    RightClickBlockEvent, RunModCommandEvent, Screen, ScreenDrawEvent, ScreenEvent, ServerHost,
+    ServerStoppedEvent, ServerTickEvent, ServerTickPhase, SettingSpec, SpawnCheck, SpawnReason, Tag, Text,
+    ToClient, UseItemEvent, UseOnEvent,
 };
 
 const HUD_CHANNEL: &str = "zombie_apocalypse:hud";
@@ -111,6 +114,16 @@ struct Runtime {
     zombie_ids: HashSet<u32>,
     pending_infect: Vec<u128>,
     infected: HashSet<u128>,
+    creeper_adjusted: HashSet<u32>,
+    worms: HashMap<u32, WormState>,
+    langs: HashMap<u128, String>,
+}
+
+#[derive(Clone, Copy, Default)]
+struct WormState {
+    emerged: bool,
+    timer: i32,
+    pounce_cd: u64,
 }
 
 impl Runtime {
@@ -134,6 +147,9 @@ impl Runtime {
             zombie_ids: HashSet::new(),
             pending_infect: Vec::new(),
             infected: HashSet::new(),
+            creeper_adjusted: HashSet::new(),
+            worms: HashMap::new(),
+            langs: HashMap::new(),
         }
     }
 }
@@ -294,6 +310,151 @@ impl Moon {
             Self::Green => "玩家获得幸运",
             Self::Blue => "玩家获得夜视",
         }
+    }
+}
+
+
+fn player_lang(uuid: u128) -> String {
+    RUNTIME
+        .lock()
+        .unwrap()
+        .langs
+        .get(&uuid)
+        .cloned()
+        .unwrap_or_else(|| "zh".to_owned())
+}
+
+fn stage_desc_en(stage: i32) -> &'static str {
+    match stage {
+        1 => "Zombies are still normal",
+        2 => "Zombies begin to mutate (glowing)",
+        3 => "Zombies start running faster",
+        4 => "Zombies can break blocks (slow)",
+        5 => "Zombies have more health",
+        6 => "Zombies can place blocks",
+        7 => "Zombies break blocks faster and jump high",
+        8 => "Zombies run even faster",
+        9 => "Zombies hit harder +2 damage",
+        _ => "Zombie spawns doubled!",
+    }
+}
+
+fn stage_desc_any(stage: i32, lang: &str) -> &'static str {
+    if lang == "zh" { stage_desc(stage) } else { stage_desc_en(stage) }
+}
+
+fn moon_name_lang(m: Moon, lang: &str) -> &'static str {
+    if lang == "zh" {
+        m.name()
+    } else {
+        match m {
+            Moon::Blood => "Blood Moon",
+            Moon::Yellow => "Yellow Moon",
+            Moon::Green => "Green Moon",
+            Moon::Blue => "Blue Moon",
+        }
+    }
+}
+
+fn moon_desc_lang(m: Moon, lang: &str) -> &'static str {
+    if lang == "zh" {
+        m.desc()
+    } else {
+        match m {
+            Moon::Blood => "Monsters will be tougher!",
+            Moon::Yellow => "Monsters will be weaker",
+            Moon::Green => "Players get lucky",
+            Moon::Blue => "Players get night vision",
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Notice {
+    Daily(i64, i32),
+    MoonWarn(Moon),
+    MoonRise(Moon),
+    HordeWarn,
+    HordeStart,
+    HordeRetreat,
+    HordeTimeout,
+    HordeStatus(usize),
+}
+
+fn notice_text(n: Notice, lang: &str) -> String {
+    let en = lang != "zh";
+    match n {
+        Notice::Daily(day, stage) => {
+            if en {
+                format!("§6☀ Day {} §7- §f{}", day, stage_desc_any(stage, lang))
+            } else {
+                format!("第 {} 天：丧尸进入阶段 {}「{}」——{}", day, stage, stage_name(stage), stage_desc(stage))
+            }
+        }
+        Notice::MoonWarn(m) => {
+            if en {
+                let color = match m { Moon::Blood => "§c", Moon::Yellow => "§e", Moon::Green => "§a", Moon::Blue => "§b" };
+                format!("{}⚠ Tomorrow night... {} {}approaches! {}", color, moon_name_lang(m, lang), color, moon_desc_lang(m, lang))
+            } else {
+                format!("明晚将升起{}：{}", m.name(), m.desc())
+            }
+        }
+        Notice::MoonRise(m) => {
+            if en {
+                let color = match m { Moon::Blood => "§c", Moon::Yellow => "§e", Moon::Green => "§a", Moon::Blue => "§b" };
+                format!("{}☽ {} {}has risen! {}", color, moon_name_lang(m, lang), color, moon_desc_lang(m, lang))
+            } else {
+                format!("{}升起了！{}", m.name(), m.desc())
+            }
+        }
+        Notice::HordeWarn => {
+            if en { "§c☠ §lA zombie horde is approaching! Get ready! §c☠".to_owned() }
+            else { "警告：明天将爆发大规模尸潮！请做好准备。".to_owned() }
+        }
+        Notice::HordeStart => {
+            if en { "§4§l☠☠☠ THE HORDE HAS ARRIVED! ☠☠☠".to_owned() }
+            else { "尸潮爆发了！约 150~300 只丧尸正从四面八方涌来，坚持 5 分钟！".to_owned() }
+        }
+        Notice::HordeRetreat => {
+            if en { "§aThe horde has been defeated!".to_owned() }
+            else { "尸潮被击退了！".to_owned() }
+        }
+        Notice::HordeTimeout => {
+            if en { "§aThe horde has ended. You held out to the end!".to_owned() }
+            else { "尸潮结束了，你撑到了最后！".to_owned() }
+        }
+        Notice::HordeStatus(rem) => {
+            if en { format!("§c{} zombies remaining", rem) }
+            else { format!("尸潮来袭中：剩余约 {} 只丧尸。", rem) }
+        }
+    }
+}
+
+fn infection_warning_text(lang: &str) -> &'static str {
+    if lang == "zh" {
+        "§c§l感染即将发作！吃金苹果或抗生素！"
+    } else {
+        "§c§lThe infection is about to ravage your body! Eat a Golden Apple or Antibiotics!"
+    }
+}
+
+fn infection_spawned_text(lang: &str, name: &str) -> String {
+    if lang == "zh" {
+        format!("感染爆发了！丧尸从 {} 体内钻出！", name)
+    } else {
+        format!("§c§lThe infection erupted! Zombies burst from {}'s body!", name)
+    }
+}
+
+fn cured_text(lang: &str) -> &'static str {
+    if lang == "zh" { "感染已治愈" } else { "§a§lInfection cured!" }
+}
+
+fn language_name(lang: &str) -> &'static str {
+    match lang {
+        "en" => "English",
+        "th" => "ไทย",
+        _ => "中文",
     }
 }
 
@@ -480,29 +641,114 @@ fn zombie_stats(stage: i32, moon_night: bool, moon: Option<Moon>) -> (f64, f64, 
 #[derive(Clone)]
 struct VialPart;
 
+impl VialPart {
+    fn fill(&self, host: &mut dyn ServerHost, player: PlayerRef, hand: Hand) -> bool {
+        let slot = match hand {
+            Hand::Main => player.selected_slot(host).and_then(|s| u32::try_from(s).ok()),
+            Hand::Off => Some(40),
+        };
+        let Some(slot) = slot else { return false };
+        let Some(stack) = item_stack(host, "zombie_apocalypse:medicine_vials_water") else { return false };
+        if player.set_inventory_slot(host, slot, Some(stack)).is_err() {
+            return false;
+        }
+        let _ = player.entity().play_sound(host, "minecraft:item.bottle.fill", 1.0, 1.0);
+        true
+    }
+
+    fn is_water(host: &dyn Host, level: LevelRef, pos: [i32; 3]) -> bool {
+        let Some(water) = host.fluid_key("minecraft:water") else { return false };
+        level
+            .fluid_state(host, pos)
+            .map(|f| f.fluid == water && f.amount > 0)
+            .unwrap_or(false)
+    }
+}
+
 #[mod_api::horizon_part]
 impl ItemPart for VialPart {
     fn use_on(&self, side: HostSide<'_>, event: &mut UseOnEvent<'_>) -> Option<InteractionResult> {
         let HostSide::Server(host) = side else {
             return None;
         };
-        if event.hand != Hand::Main {
+        if event.hand != Hand::Main && event.hand != Hand::Off {
             return None;
         }
         let level = host.player(event.player)?.level(host)?;
         let id = block_id(host, level, event.pos)?;
-        let ok = matches!(
-            id.as_str(),
-            "minecraft:water" | "minecraft:flowing_water" | "minecraft:water_cauldron"
-        );
-        if !ok {
+        if id == "minecraft:water_cauldron" {
+            let level_prop = level.block_property(host, event.pos, "level").unwrap_or_default();
+            let lv: i32 = level_prop.parse().unwrap_or(0);
+            if lv <= 0 {
+                return None;
+            }
+            let player = host.player(event.player)?;
+            if !self.fill(host, player, event.hand) {
+                return None;
+            }
+            if lv <= 1 {
+                if let Some(empty) = host.block_state_id("minecraft:cauldron") {
+                    let _ = level.set_block(host, event.pos, empty, BlockUpdateFlags::NEIGHBORS | BlockUpdateFlags::CLIENTS);
+                }
+            } else {
+                let _ = host.set_block_property(event.pos, "level", &(lv - 1).to_string());
+            }
+            return Some(InteractionResult::SuccessServer);
+        }
+        if Self::is_water(host, level, event.pos) {
+            let player = host.player(event.player)?;
+            if self.fill(host, player, event.hand) {
+                return Some(InteractionResult::SuccessServer);
+            }
+        }
+        None
+    }
+
+    fn use_item(&self, side: HostSide<'_>, event: &mut UseItemEvent<'_>) -> Option<InteractionResult> {
+        let HostSide::Server(host) = side else {
+            return None;
+        };
+        if event.hand != Hand::Main && event.hand != Hand::Off {
             return None;
         }
         let player = host.player(event.player)?;
-        let slot = player.selected_slot(host)? as u32;
-        let stack = item_stack(host, "zombie_apocalypse:medicine_vials_water")?;
-        let _ = player.set_inventory_slot(host, slot, Some(stack));
-        Some(InteractionResult::SuccessServer)
+        let level = player.level(host)?;
+        let eye = player.entity().eye_position(host)?;
+        let rot = player.entity().rotation(host)?;
+        let yaw = (rot[0] as f64).to_radians();
+        let pitch = (rot[1] as f64).to_radians();
+        let dir = [-yaw.sin() * pitch.cos(), -pitch.sin(), yaw.cos() * pitch.cos()];
+        let end = [eye[0] + dir[0] * 5.0, eye[1] + dir[1] * 5.0, eye[2] + dir[2] * 5.0];
+        let solid = level
+            .clip(host, eye, end, ClipBlock::Collider, ClipFluid::None)
+            .filter(|hit| !hit.miss)
+            .map(|hit| {
+                (hit.location[0] - eye[0]).powi(2)
+                    + (hit.location[1] - eye[1]).powi(2)
+                    + (hit.location[2] - eye[2]).powi(2)
+            });
+        let mut hit_water = false;
+        for step in 1..=50 {
+            let t = step as f64 * 0.1;
+            let x = eye[0] + dir[0] * t;
+            let y = eye[1] + dir[1] * t;
+            let z = eye[2] + dir[2] * t;
+            let pos = [x.floor() as i32, y.floor() as i32, z.floor() as i32];
+            if let Some(d2) = solid {
+                if t * t > d2 + 0.01 {
+                    break;
+                }
+            }
+            if Self::is_water(host, level, pos) {
+                hit_water = true;
+                break;
+            }
+        }
+        if hit_water && self.fill(host, player, event.hand) {
+            Some(InteractionResult::SuccessServer)
+        } else {
+            None
+        }
     }
 }
 
@@ -547,36 +793,92 @@ impl EntityRenderer for CustomMobRenderer {
         draw: &mut dyn BlockEntityDrawContext,
     ) -> Result<(), String> {
         draw.rotate_about([0.0, 1.0, 0.0], -entity.yaw, [0.0, 0.0, 0.0]);
+        let living = entity.living.as_ref();
+        let walk = living.map(|l| l.walk_animation_pos).unwrap_or(0.0);
+        let speed = living.map(|l| l.walk_animation_speed).unwrap_or(0.0);
+        let swing = if speed > 0.001 && living.map(|l| l.death_time <= 0.0).unwrap_or(true) {
+            ((walk * 0.6662).cos() * 1.4 * speed * 0.75).to_degrees()
+        } else {
+            0.0
+        };
+        if let Some(l) = living {
+            if l.death_time > 0.0 {
+                let t = (l.death_time / 20.0).clamp(0.0, 1.0);
+                draw.rotate_about([0.0, 0.0, 1.0], 90.0 * t, [0.0, 0.15, 0.0]);
+            }
+        }
         match self.0 {
             CustomMob::Zombie001 => {
                 // 无头驼背人形：腿、前倾躯干、垂臂、骨刺
+                draw.push();
+                draw.rotate_about([1.0, 0.0, 0.0], swing, [-0.14, 0.78, 0.0]);
                 self.box_part(draw, [-0.24, 0.0, -0.12], [-0.04, 0.78, 0.12], [0.0, 0.0, 1.0, 2.0]);
+                draw.pop();
+                draw.push();
+                draw.rotate_about([1.0, 0.0, 0.0], -swing, [0.14, 0.78, 0.0]);
                 self.box_part(draw, [0.04, 0.0, -0.12], [0.24, 0.78, 0.12], [1.0, 0.0, 2.0, 2.0]);
+                draw.pop();
                 self.box_part(draw, [-0.25, 0.62, 0.02], [0.25, 1.26, 0.52], [0.0, 0.0, 2.0, 2.0]);
+                draw.push();
+                draw.rotate_about([1.0, 0.0, 0.0], -swing, [-0.345, 1.12, 0.36]);
                 self.box_part(draw, [-0.42, 0.66, 0.26], [-0.27, 1.12, 0.46], [2.0, 0.0, 3.0, 1.5]);
+                draw.pop();
+                draw.push();
+                draw.rotate_about([1.0, 0.0, 0.0], swing, [0.345, 1.12, 0.36]);
                 self.box_part(draw, [0.27, 0.66, 0.26], [0.42, 1.12, 0.46], [2.0, 0.0, 3.0, 1.5]);
+                draw.pop();
                 self.box_part(draw, [-0.28, 1.12, 0.40], [-0.16, 1.38, 0.52], [0.0, 2.0, 0.6, 3.0]);
                 self.box_part(draw, [0.16, 1.12, 0.40], [0.28, 1.38, 0.52], [0.0, 2.0, 0.6, 3.0]);
                 self.box_part(draw, [-0.10, 1.24, 0.26], [0.10, 1.46, 0.46], [0.0, 2.0, 0.8, 3.2]);
             }
             CustomMob::Zombie002 => {
                 // 大头跳跃丧尸
+                draw.push();
+                draw.rotate_about([1.0, 0.0, 0.0], swing, [-0.09, 0.62, 0.0]);
                 self.box_part(draw, [-0.16, 0.0, -0.12], [-0.02, 0.62, 0.12], [0.0, 0.0, 0.8, 1.6]);
+                draw.pop();
+                draw.push();
+                draw.rotate_about([1.0, 0.0, 0.0], -swing, [0.09, 0.62, 0.0]);
                 self.box_part(draw, [0.02, 0.0, -0.12], [0.16, 0.62, 0.12], [0.0, 0.0, 0.8, 1.6]);
+                draw.pop();
                 self.box_part(draw, [-0.2, 0.5, -0.2], [0.2, 0.9, 0.2], [0.0, 1.0, 1.5, 2.0]);
                 self.box_part(draw, [-0.42, 0.78, -0.38], [0.42, 1.5, 0.38], [0.0, 0.0, 2.0, 2.0]);
+                draw.push();
+                draw.rotate_about([1.0, 0.0, 0.0], -swing, [-0.45, 1.28, -0.04]);
                 self.box_part(draw, [-0.5, 1.0, -0.22], [-0.4, 1.28, 0.14], [0.0, 2.0, 0.5, 3.0]);
+                draw.pop();
+                draw.push();
+                draw.rotate_about([1.0, 0.0, 0.0], swing, [0.45, 1.28, -0.04]);
                 self.box_part(draw, [0.4, 1.0, -0.22], [0.5, 1.28, 0.14], [0.0, 2.0, 0.5, 3.0]);
+                draw.pop();
             }
             CustomMob::Zombie003 | CustomMob::Zombie004 => {
                 // 多肢体瘦高怪：瘦长腿、窄躯干、四条前伸肢体、头与骨刺
+                draw.push();
+                draw.rotate_about([1.0, 0.0, 0.0], swing, [-0.12, 1.05, 0.0]);
                 self.box_part(draw, [-0.20, 0.0, -0.10], [-0.04, 1.05, 0.10], [0.0, 0.0, 0.7, 2.0]);
+                draw.pop();
+                draw.push();
+                draw.rotate_about([1.0, 0.0, 0.0], -swing, [0.12, 1.05, 0.0]);
                 self.box_part(draw, [0.04, 0.0, -0.10], [0.20, 1.05, 0.10], [0.0, 0.0, 0.7, 2.0]);
+                draw.pop();
                 self.box_part(draw, [-0.24, 0.95, -0.12], [0.24, 1.62, 0.16], [0.0, 1.0, 1.6, 2.2]);
+                draw.push();
+                draw.rotate_about([1.0, 0.0, 0.0], -swing, [-0.33, 1.55, 0.16]);
                 self.box_part(draw, [-0.40, 1.05, 0.06], [-0.26, 1.55, 0.26], [0.0, 0.0, 0.6, 1.4]);
+                draw.pop();
+                draw.push();
+                draw.rotate_about([1.0, 0.0, 0.0], swing, [0.33, 1.55, 0.16]);
                 self.box_part(draw, [0.26, 1.05, 0.06], [0.40, 1.55, 0.26], [0.0, 0.0, 0.6, 1.4]);
+                draw.pop();
+                draw.push();
+                draw.rotate_about([1.0, 0.0, 0.0], swing * 0.7, [-0.30, 1.05, 0.18]);
                 self.box_part(draw, [-0.36, 0.62, 0.10], [-0.24, 1.05, 0.26], [0.0, 0.0, 0.5, 1.2]);
+                draw.pop();
+                draw.push();
+                draw.rotate_about([1.0, 0.0, 0.0], -swing * 0.7, [0.30, 1.05, 0.18]);
                 self.box_part(draw, [0.24, 0.62, 0.10], [0.36, 1.05, 0.26], [0.0, 0.0, 0.5, 1.2]);
+                draw.pop();
                 self.box_part(draw, [-0.32, 1.66, -0.28], [0.32, 2.30, 0.28], [0.0, 0.0, 1.8, 1.8]);
                 self.box_part(draw, [-0.12, 2.18, 0.10], [0.12, 2.46, 0.26], [0.0, 2.0, 0.8, 2.8]);
             }
@@ -589,6 +891,206 @@ impl EntityRenderer for CustomMobRenderer {
             }
         }
         Ok(())
+    }
+}
+
+// ─────────────────────────── 医疗台 ───────────────────────────
+struct MedicineTablePart;
+
+#[mod_api::horizon_part]
+impl BlockPart for MedicineTablePart {}
+
+fn nbt_i32(nbt: &Compound, key: &str) -> i32 {
+    match nbt.get(&key.into()) {
+        Some(Tag::Int(v)) => *v,
+        Some(Tag::Long(v)) => *v as i32,
+        _ => 0,
+    }
+}
+
+fn med_slot_count(items: &[Option<ItemStack>], idx: usize) -> bool {
+    items.get(idx).and_then(|s| s.as_ref()).is_some()
+}
+
+fn med_recipe_result(input: Option<&ItemStack>, ingredient_id: &str, host: &dyn Host) -> Option<&'static str> {
+    let id = input?.item().id(host);
+    match (id.as_str(), ingredient_id) {
+        ("zombie_apocalypse:medicine_vials_water", "minecraft:nether_wart") => {
+            Some("zombie_apocalypse:medicine_vials_pure_water")
+        }
+        ("zombie_apocalypse:medicine_vials_pure_water", "minecraft:golden_apple") => {
+            Some("zombie_apocalypse:antibiotics")
+        }
+        _ => None,
+    }
+}
+
+fn med_brew_target(ingredient_id: &str) -> i32 {
+    match ingredient_id {
+        "minecraft:nether_wart" => 5,
+        "minecraft:golden_apple" => 10,
+        _ => 0,
+    }
+}
+
+#[mod_api::horizon_part]
+impl BlockEntityPart for MedicineTablePart {
+    fn block_entity_ticks(&self, _host: &dyn Host, e: &mut BlockEntityTicksEvent<'_>) {
+        if e.block == "zombie_apocalypse:medicine_table" {
+            e.ticks = true;
+        }
+    }
+
+    fn block_entity_tick(&self, host: &mut dyn ServerHost, e: &mut BlockEntityTickEvent<'_>) {
+        if e.entity.id() != "zombie_apocalypse:medicine_table" {
+            return;
+        }
+        let ingredient = e.entity.items.first().and_then(|s| s.clone());
+        let ingredient_id = ingredient.as_ref().map(|s| s.item().id(host)).unwrap_or_default();
+        let target = med_brew_target(&ingredient_id);
+        let mut can_brew = false;
+        if target > 0 {
+            for i in 2..5 {
+                let input = e.entity.items.get(i).and_then(|s| s.as_ref());
+                if med_recipe_result(input, &ingredient_id, host).is_some() {
+                    can_brew = true;
+                    break;
+                }
+            }
+        }
+        let mut brew_time = nbt_i32(&e.entity.nbt, "brew_time").max(0);
+        let mut brew_target = nbt_i32(&e.entity.nbt, "brew_target").max(0);
+        let mut changed = false;
+        if can_brew {
+            if brew_target == 0 {
+                brew_target = target;
+                brew_time = 0;
+            }
+            brew_time += 1;
+            if brew_time >= brew_target {
+                brew_time = 0;
+                brew_target = 0;
+                for i in 2..5 {
+                    let result = {
+                        let input = e.entity.items.get(i).and_then(|s| s.as_ref());
+                        med_recipe_result(input, &ingredient_id, host)
+                    };
+                    if let Some(result_id) = result {
+                        let remaining = e.entity.items.get(i).and_then(|s| s.as_ref()).map(|s| s.count()).unwrap_or(0);
+                        if remaining <= 1 {
+                            let _ = result_id;
+                            e.entity.items[i] = item_stack(host, result_id);
+                        } else {
+                            if let Some(mut stack) = e.entity.items.get(i).and_then(|s| s.clone()) {
+                                let _ = stack.set_count(remaining - 1);
+                                e.entity.items[i] = Some(stack);
+                            }
+                            // 参考实现整槽替换为 1 个成品
+                            e.entity.items[i] = item_stack(host, result_id);
+                        }
+                    }
+                }
+                if let Some(mut ing) = e.entity.items.first().and_then(|s| s.clone()) {
+                    let n = ing.count();
+                    if n <= 1 {
+                        e.entity.items[0] = None;
+                    } else {
+                        let _ = ing.set_count(n - 1);
+                        e.entity.items[0] = Some(ing);
+                    }
+                }
+            }
+            changed = true;
+        } else if brew_time != 0 || brew_target != 0 {
+            brew_time = 0;
+            brew_target = 0;
+            changed = true;
+        }
+        if changed {
+            e.entity.nbt.insert("brew_time".into(), Tag::Int(brew_time));
+            e.entity.nbt.insert("brew_target".into(), Tag::Int(brew_target));
+        }
+        let progress = if brew_target > 0 { brew_time * 400 / brew_target } else { 0 };
+        if e.entity.data.len() < 1 {
+            e.entity.data.resize(1, 0);
+        }
+        if e.entity.data[0] != progress {
+            e.entity.data[0] = progress;
+            changed = true;
+        }
+        if changed {
+            *e.reply = BlockEntityTickReply::Changed;
+        }
+    }
+
+    fn screen(&self, _host: &dyn Host, e: &mut ScreenEvent<'_>) -> Option<Screen> {
+        if e.block != "zombie_apocalypse:medicine_table" {
+            return None;
+        }
+        // Screen.slots 只列容器自己的槽位；玩家背包由 inventory_x/inventory_y 自动排布
+        let slots: Vec<Option<[f32; 2]>> = vec![
+            Some([79.0, 17.0]),
+            Some([17.0, 55.0]),
+            Some([56.0, 55.0]),
+            Some([79.0, 55.0]),
+            Some([102.0, 55.0]),
+        ];
+        Some(Screen {
+            width: 176.0,
+            height: 166.0,
+            slots,
+            inventory_x: 8.0,
+            inventory_y: 84.0,
+            own_labels: false,
+            own_background: false,
+            ..Default::default()
+        })
+    }
+
+    fn screen_draw(&self, _host: &dyn ClientHost, e: &mut ScreenDrawEvent<'_>) {
+        if e.block != "zombie_apocalypse:medicine_table" {
+            return;
+        }
+        let [x, y] = e.origin;
+        let progress = e.data.first().copied().unwrap_or(0).clamp(0, 400) as f32 / 400.0;
+        // 引擎已绘制面板、槽位框与标题（同原版酿造台布局）；这里补气泡与进度
+        let empty = 0x40303030u32;
+        let full = 0xffd8a23cu32;
+        e.draw.fill([x + 92.0, y + 32.0, 9.0, 28.0], empty);
+        if progress > 0.0 {
+            let h = 28.0 * progress;
+            e.draw.fill([x + 92.0, y + 32.0, 9.0, h], full);
+        }
+        let bubble = 0xff6d8fd6u32;
+        e.draw.fill([x + 97.0, y + 16.0, 12.0, 28.0 * (1.0 - progress)], bubble);
+    }
+}
+
+struct MedicineMenuPart;
+
+#[mod_api::horizon_part]
+impl MenuPart for MedicineMenuPart {
+    fn menu_slot_rules(&self, host: &dyn Host, e: &mut MenuSlotRulesEvent<'_>) {
+        if e.menu != "zombie_apocalypse:medicine_table" {
+            return;
+        }
+        if !matches!(e.container, MenuContainer::Main) {
+            return;
+        }
+        let id = e.stack.item().id(host);
+        match e.slot {
+            0 => {
+                e.may_place = matches!(id.as_str(), "minecraft:nether_wart" | "minecraft:golden_apple");
+            }
+            2 | 3 | 4 => {
+                e.may_place = matches!(
+                    id.as_str(),
+                    "zombie_apocalypse:medicine_vials_water" | "zombie_apocalypse:medicine_vials_pure_water"
+                );
+                e.max_stack = 1;
+            }
+            _ => {}
+        }
     }
 }
 
@@ -605,6 +1107,21 @@ impl Hooks for ZombieApocalypse {
         let item = registrar.item_key("zombie_apocalypse:medicine_vials");
         registrar.item_part(item, VialPart);
 
+        let med_kind = registrar.block_entity_type("medicine_table").blocks(&["medicine_table"]).build();
+        registrar.block_entity_part(&med_kind, MedicineTablePart).expect("medicine table block entity");
+        let med_block = registrar.block_key("zombie_apocalypse:medicine_table");
+        registrar.block_container(
+            &med_block,
+            ModContainer {
+                slots: 5,
+                faces: [vec![0, 2, 3, 4], vec![0, 2, 3, 4], vec![0, 2, 3, 4], vec![0, 2, 3, 4], vec![0, 2, 3, 4], vec![0, 2, 3, 4]],
+                inputs: vec![0, 2, 3, 4],
+                outputs: vec![],
+                menu: Some("zombie_apocalypse:medicine_table".to_owned()),
+            },
+        );
+        registrar.menu_part("zombie_apocalypse:medicine_table", MedicineMenuPart);
+
         let mut payloads = registrar.payload_handlers();
         let mut view = payloads.registrar("1").optional();
         let token = view.play_to_client_typed(
@@ -617,9 +1134,37 @@ impl Hooks for ZombieApocalypse {
         *HUD_TOKEN.lock().unwrap() = Some(token);
     }
 
+    fn right_click_block(&self, side: HostSide<'_>, event: &mut RightClickBlockEvent<'_>) -> Flow {
+        let HostSide::Server(host) = side else {
+            return Flow::Continue;
+        };
+        if event.click.hand != Hand::Main {
+            return Flow::Continue;
+        }
+        let Some(player) = host.player(event.click.player) else {
+            return Flow::Continue;
+        };
+        let Some(level) = player.level(host) else {
+            return Flow::Continue;
+        };
+        let Some(id) = block_id(host, level, event.click.pos) else {
+            return Flow::Continue;
+        };
+        if id != "zombie_apocalypse:medicine_table" {
+            return Flow::Continue;
+        }
+        if let Some(entity) = host.block_entity(level, event.click.pos) {
+            let _ = player.open_menu(host, entity);
+        }
+        *event.cancellation_result = InteractionResult::Consume;
+        Flow::Cancel
+    }
+
     fn register_commands(&self, _host: &mut dyn ServerHost, event: &mut RegisterCommandsEvent<'_>) {
         event.commands.push(Command::new("jibian info"));
         event.commands.push(Command::new("jibian setday <day:integer>"));
+        event.commands.push(Command::new("zombie"));
+        event.commands.push(Command::new("zombie lang <lang:text>"));
     }
 
     fn register_entity_renderers(
@@ -651,6 +1196,44 @@ impl Hooks for ZombieApocalypse {
 
     fn run_mod_command(&self, host: &mut dyn ServerHost, event: &mut RunModCommandEvent<'_>) -> Flow {
         let literals = &event.command.literals;
+        if literals.first().map(String::as_str) == Some("zombie") {
+            let player = match event.source {
+                CommandSource::Player { player, .. } => *player,
+                _ => {
+                    let _ = host.commands().feedback(Text::literal("§7Usage: /zombie <en|th|zh>"));
+                    return Flow::Cancel;
+                }
+            };
+            let uuid = player.uuid();
+            let sub = literals.get(1).map(String::as_str).unwrap_or("");
+            if sub.is_empty() {
+                let lang = player_lang(uuid);
+                let _ = host.commands().feedback(Text::literal(format!("§7Current language: {}", language_name(&lang))));
+                return Flow::Cancel;
+            }
+            if sub == "lang" {
+                let arg = match event.command.argument("lang") {
+                    Some(CommandArgumentValue::String(v)) => v.to_lowercase(),
+                    _ => String::new(),
+                };
+                if matches!(arg.as_str(), "en" | "th" | "zh") {
+                    RUNTIME.lock().unwrap().langs.insert(uuid, arg.clone());
+                    let msg = if arg == "zh" {
+                        "§a语言已切换为中文！"
+                    } else if arg == "th" {
+                        "§aLanguage switched to Thai!"
+                    } else {
+                        "§aLanguage switched to English!"
+                    };
+                    let _ = host.commands().feedback(Text::literal(msg));
+                } else {
+                    let _ = host.commands().feedback(Text::literal("§7Usage: /zombie lang <en|th|zh>"));
+                }
+                return Flow::Cancel;
+            }
+            let _ = host.commands().feedback(Text::literal("§7Usage: /zombie <en|th|zh>"));
+            return Flow::Cancel;
+        }
         if literals.first().map(String::as_str) != Some("jibian") {
             return Flow::Continue;
         }
@@ -785,6 +1368,26 @@ impl Hooks for ZombieApocalypse {
         let _ = entity.extinguish_fire(host);
     }
 
+    fn living_experience_drop(&self, host: &mut dyn ServerHost, event: &mut LivingExperienceDropEvent<'_>) -> Flow {
+        let mut amount = event.amount.max(0);
+        if event.kind == "zombie_apocalypse:zombie_002" {
+            amount = 1;
+        } else if event.kind == "zombie_apocalypse:zombie_worms" {
+            amount = 2;
+        }
+        event.amount = amount;
+        if let Some(uuid) = event.attacking_player {
+            if amount > 0 {
+                if let Some(player) = host.player(uuid) {
+                    let _ = player.give_experience_points(host, amount as u32);
+                }
+            }
+            event.cancelled = true;
+            return Flow::Cancel;
+        }
+        Flow::Continue
+    }
+
     fn living_drops(&self, host: &mut dyn ServerHost, event: &mut LivingDropsEvent<'_>) -> Flow {
         if !is_custom_kind(event.kind) {
             return Flow::Continue;
@@ -895,7 +1498,8 @@ impl Hooks for ZombieApocalypse {
             rt.infection_hits.insert(uuid, 0);
         }
         if let Some(player) = host.player(uuid) {
-            let _ = player.action_bar(host, Text::literal("感染已治愈"));
+            let lang = player_lang(uuid);
+            let _ = player.action_bar(host, Text::literal(cured_text(&lang)));
         }
     }
 
@@ -961,6 +1565,7 @@ impl Hooks for ZombieApocalypse {
         }
         self.tick_zombies(host, &players, now);
         if now % 20 == 0 {
+            self.tick_creepers(host, &players);
             self.tick_day_and_moon(host, &players);
         }
         if now % 100 == 0 {
@@ -1070,14 +1675,13 @@ impl ZombieApocalypse {
             if rem == 1800 {
                 let first = RUNTIME.lock().unwrap().infection_warned.insert(uuid);
                 if first {
-                    let _ = p.tell(host, Text::literal("感染即将发作，吃金苹果或抗生素！"));
+                    let lang = player_lang(uuid);
+                    let _ = p.action_bar(host, Text::literal(infection_warning_text(&lang)));
                 }
             }
             if rem < 1200 && rem > 1 && rem % 60 == 0 {
                 if living.used_item_hand(host).is_none() {
-                    if let Some(hp) = living.health(host) {
-                        let _ = living.set_health(host, (hp - 9.0).max(0.0));
-                    }
+                    let _ = p.entity().hurt(host, "minecraft:generic", 9.0, None, None);
                 }
             }
             if rem <= 1 {
@@ -1140,7 +1744,8 @@ impl ZombieApocalypse {
         spawn_kind(host, "zombie_apocalypse:zombie_worms", 5);
         let name = player.name(host).unwrap_or_else(|| "玩家".to_owned());
         for p in host.players().server_players() {
-            let _ = p.tell(host, Text::literal(format!("感染爆发了！丧尸从 {} 体内钻出！", name)));
+            let lang = player_lang(p.uuid());
+            let _ = p.tell(host, Text::literal(infection_spawned_text(&lang, &name)));
         }
     }
 
@@ -1179,41 +1784,56 @@ impl ZombieApocalypse {
         }
     }
 
+    fn alert_zombies(host: &mut dyn ServerHost, level: LevelRef, center: [f64; 3], radius: f64, shooter: LivingRef) {
+        if radius <= 0.0 {
+            return;
+        }
+        let min = [center[0] - radius, center[1] - radius, center[2] - radius];
+        let max = [center[0] + radius, center[1] + radius, center[2] + radius];
+        for e in level.entities_in(host, min, max).unwrap_or_default() {
+            let Some(kind) = entity_kind(host, e) else { continue };
+            if !is_zombie_kind(&kind) {
+                continue;
+            }
+            let Some(pos) = e.position(host) else { continue };
+            let d2 = (pos[0] - center[0]).powi(2) + (pos[1] - center[1]).powi(2) + (pos[2] - center[2]).powi(2);
+            if d2 > radius * radius {
+                continue;
+            }
+            if let Some(mob) = host.mob(e) {
+                let _ = mob.set_target(host, Some(shooter));
+            }
+        }
+    }
+
+    fn noise_radius(host: &dyn Host, player: PlayerRef) -> f64 {
+        let leather_boots = host
+            .living(player.entity())
+            .and_then(|l| l.equipment(host, EquipmentSlot::Feet))
+            .map(|s| s.item().id(host) == "minecraft:leather_boots")
+            .unwrap_or(false);
+        if leather_boots { 10.0 } else { 20.0 }
+    }
+
     fn tick_noise(&self, host: &mut dyn ServerHost, players: &[PlayerRef]) {
-        // 噪音：奔跑或使用物品，半径 20，皮革靴子减为 10
         for p in players {
             let Some(level) = p.level(host) else { continue };
             let Some(pp) = p.entity().position(host) else { continue };
-            let Some(dim) = p.dimension(host) else { continue };
-            let dim = dim.to_string();
             let using = host
                 .living(p.entity())
                 .and_then(|l| l.used_item_hand(host))
                 .is_some();
             let sprinting = p.entity().is_sprinting(host).unwrap_or(false);
             if using || sprinting {
-                let leather_boots = host
-                    .living(p.entity())
-                    .and_then(|l| l.equipment(host, EquipmentSlot::Feet))
-                    .map(|s| s.item().id(host) == "minecraft:leather_boots")
-                    .unwrap_or(false);
-                let radius = if leather_boots { 10.0 } else { 20.0 };
-                let min = [pp[0] - radius, pp[1] - radius, pp[2] - radius];
-                let max = [pp[0] + radius, pp[1] + radius, pp[2] + radius];
-                let Some(player_living) = host.living(p.entity()) else { continue };
-                for e in level.entities_in(host, min, max).unwrap_or_default() {
-                    let Some(kind) = entity_kind(host, e) else { continue };
-                    if is_zombie_kind(&kind) {
-                        if let Some(mob) = host.mob(e) {
-                            let _ = mob.set_target(host, Some(player_living));
-                        }
-                    }
-                    let _ = dim;
+                let radius = Self::noise_radius(host, *p);
+                if let Some(shooter) = host.living(p.entity()) {
+                    Self::alert_zombies(host, level, pp, radius, shooter);
                 }
             }
         }
-        // 箭矢等投掷物吸引半径 20 内的丧尸
-        let mut targets: Vec<(u32, String, [f64; 3], PlayerRef)> = Vec::new();
+        // 新出现的箭矢/三叉戟由玩家射出时，按射手噪音半径吸引附近丧尸
+        let mut fresh: Vec<(u32, [f64; 3], PlayerRef)> = Vec::new();
+        let mut current: HashSet<u32> = HashSet::new();
         for p in players {
             let Some(level) = p.level(host) else { continue };
             let Some(pp) = p.entity().position(host) else { continue };
@@ -1224,24 +1844,45 @@ impl ZombieApocalypse {
                 if !matches!(kind.as_str(), "minecraft:arrow" | "minecraft:spectral_arrow" | "minecraft:trident") {
                     continue;
                 }
-                let first = RUNTIME.lock().unwrap().seen_projectiles.insert(e.id());
-                if !first {
+                let eid = e.id();
+                current.insert(eid);
+                if RUNTIME.lock().unwrap().seen_projectiles.contains(&eid) {
                     continue;
                 }
-                let Some(pos) = e.position(host) else { continue };
-                targets.push((e.id(), kind, pos, *p));
+                let Some(owner) = host.projectile(e).and_then(|proj| proj.owner(host)) else { continue };
+                let Some(shooter) = players.iter().find(|q| q.entity().id() == owner.id()) else { continue };
+                if let Some(pos) = shooter.entity().position(host) {
+                    fresh.push((eid, pos, *shooter));
+                }
             }
         }
-        for (_id, _kind, pos, p) in targets {
+        RUNTIME.lock().unwrap().seen_projectiles = current;
+        for (_eid, pos, shooter) in fresh {
+            let Some(level) = shooter.level(host) else { continue };
+            let Some(living) = host.living(shooter.entity()) else { continue };
+            let radius = Self::noise_radius(host, shooter);
+            Self::alert_zombies(host, level, pos, radius, living);
+        }
+    }
+
+    fn tick_creepers(&self, host: &mut dyn ServerHost, players: &[PlayerRef]) {
+        let mut rt = RUNTIME.lock().unwrap();
+        for p in players {
             let Some(level) = p.level(host) else { continue };
-            let Some(player_living) = host.living(p.entity()) else { continue };
-            let min = [pos[0] - 20.0, pos[1] - 20.0, pos[2] - 20.0];
-            let max = [pos[0] + 20.0, pos[1] + 20.0, pos[2] + 20.0];
+            let Some(pp) = p.entity().position(host) else { continue };
+            let min = [pp[0] - 128.0, pp[1] - 64.0, pp[2] - 128.0];
+            let max = [pp[0] + 128.0, pp[1] + 64.0, pp[2] + 128.0];
             for e in level.entities_in(host, min, max).unwrap_or_default() {
-                let Some(kind) = entity_kind(host, e) else { continue };
-                if is_zombie_kind(&kind) {
-                    if let Some(mob) = host.mob(e) {
-                        let _ = mob.set_target(host, Some(player_living));
+                if entity_kind(host, e).as_deref() != Some("minecraft:creeper") {
+                    continue;
+                }
+                let eid = e.id();
+                if rt.creeper_adjusted.contains(&eid) {
+                    continue;
+                }
+                if let Some(living) = host.living(e) {
+                    if living.set_attribute_base(host, "minecraft:follow_range", 5.0) {
+                        rt.creeper_adjusted.insert(eid);
                     }
                 }
             }
@@ -1264,11 +1905,16 @@ impl ZombieApocalypse {
                     continue;
                 }
                 let Some(kind) = entity_kind(host, e) else { continue };
-                if !is_zombie_kind(&kind) {
+                let worm = kind == "zombie_apocalypse:zombie_worms";
+                if !worm && !is_zombie_kind(&kind) {
                     continue;
                 }
                 RUNTIME.lock().unwrap().zombie_ids.insert(e.id());
                 let Some(pos) = e.position(host) else { continue };
+                if worm {
+                    self.update_worm(host, e, pos, players, &dim, now);
+                    continue;
+                }
                 let Some(living) = host.living(e) else { continue };
                 let Some(day_time) = level.day_time(host) else { continue };
                 let day = day_from_time(day_time);
@@ -1331,6 +1977,75 @@ impl ZombieApocalypse {
             drop(rt);
             if keep.len() > 512 {
                 // 保留所有；实体移除时会在下一次同 ID 复用时被 stage 比较覆盖
+            }
+        }
+    }
+
+    fn update_worm(&self, host: &mut dyn ServerHost, e: EntityRef, pos: [f64; 3], players: &[PlayerRef], dim: &str, now: u64) {
+        let mut nearest: Option<(f64, [f64; 3], PlayerRef)> = None;
+        for other in players {
+            if !same_dimension(other, host, dim) {
+                continue;
+            }
+            let Some(op) = other.entity().position(host) else { continue };
+            let d2 = (op[0] - pos[0]).powi(2) + (op[1] - pos[1]).powi(2) + (op[2] - pos[2]).powi(2);
+            if d2 <= 16.0 * 16.0 && nearest.as_ref().map(|n| d2 < n.0).unwrap_or(true) {
+                nearest = Some((d2, op, *other));
+            }
+        }
+        let mut rt = RUNTIME.lock().unwrap();
+        let st = rt.worms.entry(e.id()).or_default();
+        if let Some((d2, ppos, player)) = nearest {
+            if let (Some(mob), Some(pl)) = (host.mob(e), host.living(player.entity())) {
+                let _ = mob.set_target(host, Some(pl));
+            }
+            if !st.emerged {
+                if st.timer <= 0 {
+                    st.emerged = true;
+                    drop(rt);
+                    let _ = e.set_invisible(host, false);
+                    let _ = e.play_sound(host, "minecraft:entity.silverfish.ambient", 1.0, 1.0);
+                } else {
+                    st.timer -= 1;
+                }
+                return;
+            }
+            // 只在玩家背对时从 2 格内扑跳
+            if d2 < 4.0 && now >= st.pounce_cd {
+                let facing_away = player
+                    .entity()
+                    .rotation(host)
+                    .map(|r| {
+                        let yaw = (r[0] as f64).to_radians();
+                        let pitch = (r[1] as f64).to_radians();
+                        let look = [-yaw.sin() * pitch.cos(), -pitch.sin(), yaw.cos() * pitch.cos()];
+                        let dx = pos[0] - ppos[0];
+                        let dy = (pos[1] + 0.25) - (ppos[1] + 1.62);
+                        let dz = pos[2] - ppos[2];
+                        let len = (dx * dx + dy * dy + dz * dz).sqrt().max(1.0e-6);
+                        look[0] * dx / len + look[1] * dy / len + look[2] * dz / len
+                    })
+                    .unwrap_or(1.0);
+                if facing_away < 0.0 {
+                    let dx = ppos[0] - pos[0];
+                    let dz = ppos[2] - pos[2];
+                    let len = (dx * dx + dz * dz).sqrt().max(1.0e-6);
+                    st.pounce_cd = now.saturating_add(10);
+                    drop(rt);
+                    let _ = e.set_velocity(host, [dx / len * 0.4, 0.2, dz / len * 0.4]);
+                }
+            }
+        } else {
+            if let Some(mob) = host.mob(e) {
+                let _ = mob.set_target(host, None);
+            }
+            if st.emerged {
+                st.emerged = false;
+                st.timer = 20;
+                drop(rt);
+                let _ = e.set_invisible(host, true);
+            } else if st.timer > 0 {
+                st.timer -= 1;
             }
         }
     }
@@ -1461,7 +2176,7 @@ impl ZombieApocalypse {
         let today_moon = moon_for_day(seed, day);
         let night = is_night(day_time);
 
-        let mut announce: Vec<String> = Vec::new();
+        let mut announce: Vec<Notice> = Vec::new();
         if is_overworld {
             // 每天开始时播报天数和舞台，并预警次日月亮
             if tod < 20 {
@@ -1479,11 +2194,11 @@ impl ZombieApocalypse {
                     }
                 }
                 if need_daily {
-                    announce.push(format!("第 {} 天：丧尸进入阶段 {}「{}」——{}", day, stage, stage_name(stage), stage_desc(stage)));
+                    announce.push(Notice::Daily(day, stage));
                 }
                 if need_warn {
                     if let Some(m) = moon_for_day(seed, day + 1) {
-                        announce.push(format!("明晚将升起{}：{}", m.name(), m.desc()));
+                        announce.push(Notice::MoonWarn(m));
                     }
                 }
             }
@@ -1500,7 +2215,7 @@ impl ZombieApocalypse {
                 };
                 if first_apply {
                     if let Some(m) = today_moon {
-                        announce.push(format!("{}升起了！{}", m.name(), m.desc()));
+                        announce.push(Notice::MoonRise(m));
                         for p in players {
                             if !same_dimension(p, host, "minecraft:overworld") {
                                 continue;
@@ -1517,9 +2232,10 @@ impl ZombieApocalypse {
                 }
             }
         }
-        for msg in announce {
+        for n in announce {
             for p in players {
-                let _ = p.tell(host, Text::literal(msg.clone()));
+                let lang = player_lang(p.uuid());
+                let _ = p.tell(host, Text::literal(notice_text(n, &lang)));
             }
         }
 
@@ -1564,7 +2280,7 @@ impl ZombieApocalypse {
             return;
         }
         let mut start_now = false;
-        let mut announce: Vec<String> = Vec::new();
+        let mut announce: Vec<(Notice, bool, bool)> = Vec::new();
         let mut end_now = false;
         {
             let mut rt = RUNTIME.lock().unwrap();
@@ -1572,7 +2288,7 @@ impl ZombieApocalypse {
                 if day == rt.horde.next_day - 1 && !rt.horde.warned && rt.last_day_horde_warn != day {
                     rt.horde.warned = true;
                     rt.last_day_horde_warn = day;
-                    announce.push("警告：明天将爆发大规模尸潮！请做好准备。".to_owned());
+                    announce.push((Notice::HordeWarn, true, true));
                 }
                 if day >= rt.horde.next_day {
                     start_now = true;
@@ -1588,16 +2304,16 @@ impl ZombieApocalypse {
                     rt.horde.active = false;
                     rt.horde.warned = false;
                     rt.horde.next_day = day + 8 + rand_range(0, 4) as i64;
-                    announce.push("尸潮被击退了！".to_owned());
+                    announce.push((Notice::HordeRetreat, true, false));
                 } else if rt.horde.timer <= 0 {
                     rt.horde.active = false;
                     rt.horde.warned = false;
                     rt.horde.ids.clear();
                     rt.horde.next_day = day + 8 + rand_range(0, 4) as i64;
-                    announce.push("尸潮结束了，你撑到了最后！".to_owned());
+                    announce.push((Notice::HordeTimeout, true, false));
                 } else {
                     if rt.horde.next_announce <= 0 {
-                        announce.push(format!("尸潮来袭中：剩余约 {} 只丧尸。", rt.horde.ids.len()));
+                        announce.push((Notice::HordeStatus(rt.horde.ids.len()), false, true));
                         rt.horde.next_announce = 200;
                     } else {
                         rt.horde.next_announce -= 100;
@@ -1673,7 +2389,7 @@ impl ZombieApocalypse {
                 rt.horde.next_refill = 100;
                 rt.horde.warned = true;
             }
-            announce.push(format!("尸潮爆发了！约 {} 只丧尸正从四面八方涌来，坚持 5 分钟！", target));
+            announce.push((Notice::HordeStart, true, true));
         }
 
         // 存活不足 50 时补刷
@@ -1734,9 +2450,16 @@ impl ZombieApocalypse {
                 RUNTIME.lock().unwrap().horde.ids.extend(added);
             }
         }
-        for msg in announce {
+        for (notice, chat, bar) in announce {
             for p in players {
-                let _ = p.tell(host, Text::literal(msg.clone()));
+                let lang = player_lang(p.uuid());
+                let msg = notice_text(notice, &lang);
+                if chat {
+                    let _ = p.tell(host, Text::literal(msg.clone()));
+                }
+                if bar {
+                    let _ = p.action_bar(host, Text::literal(msg.clone()));
+                }
             }
         }
     }

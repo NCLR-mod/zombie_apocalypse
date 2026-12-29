@@ -1,7 +1,7 @@
 ﻿id = "zombie_apocalypse"
 name = "惊变一百天"
-version = "0.2.0"
-description = "惊变一百天玩法还原：按 Zombie Apocalypses 1.3.11 规则实现 10 阶段丧尸进化（发光、加速、拆块、强化生命、放圆石、高跳、增伤）、血月排期与月光效果、40 天后尸潮、受击 5 次感染与爆发、金苹果/抗生素治愈、5 种自定义丧尸与刷怪蛋/掉落、血块和药瓶/医疗台/抗生素等医疗物品，以及中文状态栏和 /jibian 命令。"
+version = "0.2.1"
+description = "惊变一百天玩法还原：按 Zombie Apocalypses 1.3.11 规则实现 10 阶段丧尸进化、血月、尸潮、感染与爆发、医疗台 5 槽自定义界面、药瓶装水、自定义丧尸行为与动画，以及 /jibian 与 /zombie 语言命令。"
 authors = ["NCLR community"]
 credits = "玩法参考惊变一百天整合包及 Zombie Apocalypses、ZenXArch's Zombie Apocalypse 的开源规则。"
 api = "0.2"
@@ -10,5 +10,5 @@ capabilities = ["registries"]
 wasm_memory_mib = 128
 
 [wasm]
-sha512 = "9aabed3f00e4396200ef6e9c8129c3b6998cd0d9708e40c132613698f29162e6d560e0e8b4f5e7d0db3f77a9e3ce7f09ddd6ed2e3bbbf93e827ddb728cde3fa7"
+sha512 = "aad02f9d6803920a344bcb679b503f3764fcbc844e47275d5c47caab5aaf55f75afc9d9e8527488e2045a8e15c2f02b97a46494bce108f987d16ba77f13e011d"
 toolchain = "1.99.1 58cf8f9c35b355199727627d07ae34a4e2846d67"
