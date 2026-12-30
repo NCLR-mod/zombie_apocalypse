@@ -17,8 +17,7 @@ Re-evaluate the patch if the mod ever uses that hook.
 For a device-shaped regression, run the script with --verifier before compiling
 the host release verifier, then set ZA_VERIFY_NCLR_231=1 when
 running it against the device std wasm. That test removes these two exports from the
-host's contract table, not from the validation rules. The old guest should be
-refused, and the new guest must link, initialize, and register. This is an
+host's contract table, not from the validation rules. NCLR 2.3.1 rejects the old guest. The newer verifier instead reports the two missing exports as warnings and can continue; the regression therefore also rejects those warnings. The fixed guest must link, initialize, and register without either unavailable-export warning. This is an
 isolated loading check, not a substitute for gameplay testing on iOS.
 
 The user confirms NCLR 2.3.1. Comparing the tagged V2.3.1 preparation script against V2.3.3 showed both new export declarations originate in the later nclr-named-abi overlay, which V2.3.1 does not apply.

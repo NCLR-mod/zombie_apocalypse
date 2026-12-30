@@ -99,7 +99,10 @@ jobs:
             "$RUNNER_TEMP/wasm-std" "$HMOD"
 
           ZA_VERIFY_NCLR_231=1 "$HORIZON_DIR/target/fast/nclr-wasm-verify" \
-            "$RUNNER_TEMP/wasm-std" "$HMOD"
+            "$RUNNER_TEMP/wasm-std" "$HMOD" 2>&1 | tee "$RUNNER_TEMP/nclr-231-check.log"
+          if grep -E "unavailable guest export (Hooks::screen_action_pre|ItemPart::supports_enchantment)" "$RUNNER_TEMP/nclr-231-check.log"; then
+            echo "Guest advertises an export absent in NCLR 2.3.1"; exit 1
+          fi
 
           mkdir -p "$GITHUB_WORKSPACE/dist"
           cp "$HMOD" "$GITHUB_WORKSPACE/dist/$MOD_ID.hmod"
