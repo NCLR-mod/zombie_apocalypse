@@ -15,6 +15,8 @@ mod weapon_rules;
 mod weapons;
 mod survivor_rules;
 mod survivors;
+mod save_rules;
+mod persistence;
 use rules::{short_kind, first_spawn_day, clone_rolls, scaled_health, horde_expired, INFECTION_HITS, INFECTION_TICKS, HORDE_TICKS, HORDE_SPAWN_BUDGET};
 use mod_api::{
     ActiveEffect, BlockEntityDrawContext, BuildCreativeModeTabContentsEvent, EntitySizeEvent, BlockEntityPart, BlockEntityTickEvent, BlockEntityTickReply, BlockEntityTicksEvent, BlockPart,
@@ -83,6 +85,11 @@ struct Horde {
     ids: Vec<u32>,
     target: i32,
     spawn_pending: i32,
+    event_id: u64,
+    reserved: i32,
+    spawned_total: i32,
+    rebind: bool,
+    member_uuids: HashMap<u32,u128>,
 }
 
 impl Horde {
@@ -95,6 +102,11 @@ impl Horde {
             ids: Vec::new(),
             target: 0,
             spawn_pending: 0,
+            event_id: 0,
+            reserved: 0,
+            spawned_total: 0,
+            rebind: false,
+            member_uuids: HashMap::new(),
         }
     }
     fn info(&self) -> String {
@@ -115,6 +127,10 @@ struct ZombieCache {
 }
 
 struct Runtime {
+    event_save_loaded: bool,
+    event_save_blocked: bool,
+    event_save_warned: bool,
+    event_save_last: Vec<u8>,
     last_day_announce: i64,
     last_warn_night: i64,
     last_moon_apply: i64,
@@ -139,7 +155,7 @@ struct Runtime {
     zombie_ids: HashSet<u32>,
     pending_infect: Vec<u128>,
     infected: HashSet<u128>,
-    creeper_adjusted: HashSet<u32>,
+    creeper_adjusted: HashMap<u32,u128>,
     worms: HashMap<u32, WormState>,
     langs: HashMap<u128, String>,
     pending_swings: Vec<u32>,
@@ -163,6 +179,10 @@ impl Runtime {
 
     fn new() -> Self {
         Self {
+            event_save_loaded: false,
+            event_save_blocked: false,
+            event_save_warned: false,
+            event_save_last: Vec::new(),
             last_day_announce: 0,
             last_warn_night: 0,
             last_moon_apply: 0,
@@ -187,7 +207,7 @@ impl Runtime {
             zombie_ids: HashSet::new(),
             pending_infect: Vec::new(),
             infected: HashSet::new(),
-            creeper_adjusted: HashSet::new(),
+            creeper_adjusted: HashMap::new(),
             worms: HashMap::new(),
             langs: HashMap::new(),
             pending_swings: Vec::new(),
@@ -742,15 +762,35 @@ struct VialPart;
 
 impl VialPart {
     fn fill(&self, host: &mut dyn ServerHost, player: PlayerRef, hand: Hand) -> bool {
+        use mod_api::*;
         let slot = match hand {
-            Hand::Main => player.selected_slot(host).and_then(|s| u32::try_from(s).ok()),
+            Hand::Main => player.selected_slot(host).and_then(|s| u32::try_from(s).ok()).filter(|s|*s<9),
             Hand::Off => Some(40),
         };
         let Some(slot) = slot else { return false };
-        let Some(stack) = item_stack(host, "zombie_apocalypse:medicine_vials_water") else { return false };
-        if player.set_inventory_slot(host, slot, Some(stack)).is_err() {
-            return false;
-        }
+        let Some(output) = item_stack(host, "zombie_apocalypse:medicine_vials_water") else { return false };
+        // Convert exactly one vial. The old direct slot replacement destroyed
+        // every extra empty vial whenever the player held a stack.
+        let result=host.transaction(|host,tx|{
+            let held=host.living(player.entity()).and_then(|l|l.hand_item(host,hand)).ok_or(())?;
+            if held.item().id(host)!="zombie_apocalypse:medicine_vials" || held.count()==0{return Err(())}
+            if held.count()==1 {
+                player.set_inventory_slot(host,slot,Some(output.clone())).map_err(|_|())?;
+                return Ok(());
+            }
+            player.set_inventory_slot(host,slot,held.shrink(1)).map_err(|_|())?;
+            let resource=ItemResource::of(&output);
+            for empty in [false,true] {
+                for dst in 0..36 {
+                    let place=ItemPlace::PlayerSlot{player:player.uuid(),slot:dst};
+                    if place.stack(host).is_none()!=empty{continue}
+                    if place.insert(host,tx,&resource,1)==1{return Ok(())}
+                }
+            }
+            // No destination: roll back the empty-vial shrink.
+            Err(())
+        });
+        if result.is_err(){return false}
         let _ = player.entity().play_sound(host, "minecraft:item.bottle.fill", 1.0, 1.0);
         true
     }
@@ -1800,10 +1840,12 @@ impl Hooks for ZombieApocalypse {
             return;
         }
         let now = SERVER_TICK.fetch_add(1, Ordering::Relaxed) + 1;
+        persistence::load(host);
         let players = host.players().server_players();
         if players.is_empty() {
             RUNTIME.lock().unwrap().player_entities.clear();
             combat::idle(host);
+            if now%100==0 { let _=persistence::checkpoint(host,false); }
             return;
         }
         {
@@ -1821,12 +1863,15 @@ impl Hooks for ZombieApocalypse {
         }
         combat::tick(host, &players, now);
         if now%40==0 || now%100==0 { survivors::tick(host,&players,now); }
-        if now % 20 == 0 {
-            self.tick_creepers(host, &players);
-            self.tick_day_and_moon(host, &players);
-        }
+        if now%40==0 { self.tick_creepers(host,&players); }
+        if now%20==0 { self.tick_day_and_moon(host,&players); }
         // 参考 HordeManager 挂在世界 tick 上，每 tick 更新计时、存活数与补刷。
         self.tick_horde(host, &players);
+        if now%100==0 { let _=persistence::checkpoint(host,false); }
+    }
+
+    fn server_stopping(&self,host:&mut dyn ServerHost,_event:&mut mod_api::ServerStoppingEvent){
+        let _=persistence::checkpoint(host,true);
     }
 
     fn server_stopped(&self, _host: &mut dyn ServerHost, _event: &mut ServerStoppedEvent) {
@@ -1934,9 +1979,13 @@ fn summon_horde_member(
     kind: &str,
     at: [f64; 3],
     target: Option<LivingRef>,
+    tag: &str,
 ) -> Option<u32> {
-    let id = host.summon("minecraft:overworld", kind, at, Compound::new())?;
+    let mut nbt=Compound::new();
+    nbt.insert("Tags".into(),Tag::List(vec![Tag::String(tag.into())]));
+    let id = host.summon("minecraft:overworld", kind, at, nbt)?;
     if let Some(e) = host.entity(id) {
+        let _=e.add_tag(host,tag);
         if let Some(mob) = host.mob(e) {
             let _ = mob.set_can_pick_up_loot(host, true);
             if let Some(t) = target {
@@ -1966,9 +2015,15 @@ fn update_zombie_attrs(
     if old.as_ref().is_some_and(|c|c.stage==stage&&c.moon==moon_code) { return; }
     let Some(current)=living.health(host).filter(|hp|*hp>0.) else { return };
     let previous=living.max_health(host).unwrap_or(current);
-    let hp_bonus=old.as_ref().map(|c|c.hp_bonus).unwrap_or(0.);
+    let mut hp_bonus=old.as_ref().map(|c|c.hp_bonus).unwrap_or(0.);
+    if hp_bonus==0. {
+        let tags=entity.tags(host).unwrap_or_default();
+        if kind=="zombie_apocalypse:zombie_worms" {
+            if boosted || tags.iter().any(|t|t=="za_worm_boost_v1"){hp_bonus=9.;}
+        } else if tags.iter().any(|t|t=="za_outbreak_boost_v1"){hp_bonus=20.;}
+    }
     let (hp,dmg,spd,follow)=if kind=="zombie_apocalypse:zombie_worms" {
-        (if boosted {15.} else {6.},3.,0.23,16.)
+        (6.+hp_bonus as f64,3.,0.23,16.)
     } else {
         let (hp,dmg,spd)=zombie_stats(stage,moon_night,moon);
         (hp+hp_bonus as f64,dmg,spd,rules::follow_range(stage))
@@ -1998,21 +2053,21 @@ impl ZombieApocalypse {
             }
             let Some(living) = host.living(p.entity()) else { continue };
             let Some(key) = host.effect_key(INFECTION_ID) else { continue };
-            let pending = {
-                let mut rt = RUNTIME.lock().unwrap();
-                let pending = rt.pending_infect.contains(&uuid);
-                rt.pending_infect.retain(|p| *p != uuid);
-                pending
-            };
+            let pending=RUNTIME.lock().unwrap().pending_infect.contains(&uuid);
             if pending && living.effect(host, key).is_none() {
                 add_effect(host, living, INFECTION_ID, INFECTION_TICKS, 0, true);
             }
             let Some(eff) = living.effect(host, key) else {
+                if pending {continue;}
                 let mut rt = RUNTIME.lock().unwrap();
                 if rt.infected.contains(&uuid) { rt.clear_infection(uuid); }
                 continue;
             };
-            RUNTIME.lock().unwrap().infected.insert(uuid);
+            {
+                let mut rt=RUNTIME.lock().unwrap();
+                if pending {rt.pending_infect.retain(|p|*p!=uuid);}
+                rt.infected.insert(uuid);
+            }
             let rem = eff.duration;
             if rem <= 1800 {
                 let first = RUNTIME.lock().unwrap().infection_warned.insert(uuid);
@@ -2062,6 +2117,7 @@ impl ZombieApocalypse {
                         if kind == "zombie_apocalypse:zombie_worms" {
                             RUNTIME.lock().unwrap().zombie_worms_boost.insert(id);
                             if let Some(e) = host.entity(id) {
+                                let _=e.add_tag(host,"za_worm_boost_v1");
                                 if let Some(l) = host.living(e) {
                                     l.set_attribute_base(host, "minecraft:max_health", 15.0);
                                     let _ = l.set_health(host, 15.0);
@@ -2070,6 +2126,7 @@ impl ZombieApocalypse {
                         } else {
                             let stage = stage_for_day(day);
                             if let Some(e) = host.entity(id) {
+                                let _=e.add_tag(host,"za_outbreak_boost_v1");
                                 if let Some(l) = host.living(e) {
                                     let (hp, dmg, spd) = zombie_stats(stage, false, None);
                                     l.set_attribute_base(host, "minecraft:max_health", hp + 20.0);
@@ -2131,6 +2188,7 @@ impl ZombieApocalypse {
                         if stage >= 5 {
                             RUNTIME.lock().unwrap().zombie_worms_boost.insert(id);
                             if let Some(e) = host.entity(id) {
+                                let _=e.add_tag(host,"za_worm_boost_v1");
                                 if let Some(l) = host.living(e) {
                                     l.set_attribute_base(host, "minecraft:max_health", 15.0);
                                     let _ = l.set_health(host, 15.0);
@@ -2160,25 +2218,6 @@ impl ZombieApocalypse {
             let using=host.living(p.entity()).and_then(|l|l.used_item_hand(host)).is_some();
             if using || p.entity().is_sprinting(host).unwrap_or(false) { noisy.insert(p.uuid()); }
         }
-        // Arrow detection uses the existing bounded-radius world query,
-        // but checks less frequently than the lightweight running/use status.
-        if now%10==0 {
-            let previous=RUNTIME.lock().unwrap().seen_projectiles.clone();
-            let mut current=HashSet::new();
-            for p in players {
-                let (Some(level),Some(pp))=(p.level(host),p.entity().position(host)) else { continue };
-                for e in level.entities_in(host,pp.map(|v|v-40.),pp.map(|v|v+40.)).unwrap_or_default() {
-                    let Some(kind)=entity_kind(host,e) else { continue };
-                    if !matches!(kind.as_str(),"minecraft:arrow"|"minecraft:spectral_arrow"|"minecraft:trident") { continue; }
-                    if !current.insert(e.id()) || previous.contains(&e.id()) { continue; }
-                    let Some(owner)=host.projectile(e).and_then(|p|p.owner(host)) else { continue };
-                    if let Some(shooter)=players.iter().find(|p|p.entity().id()==owner.id()&&survival_target(host,**p)) {
-                        noisy.insert(shooter.uuid());
-                    }
-                }
-            }
-            RUNTIME.lock().unwrap().seen_projectiles=current;
-        }
         let mut rt=RUNTIME.lock().unwrap();
         rt.noise_until.retain(|_,t|*t>=now);
         rt.weapon_cooldowns.retain(|_,t|*t>now);
@@ -2188,23 +2227,23 @@ impl ZombieApocalypse {
     }
 
     fn tick_creepers(&self, host: &mut dyn ServerHost, players: &[PlayerRef]) {
-        let mut rt = RUNTIME.lock().unwrap();
+        let mut seen=HashSet::new();
+        let mut adjusted=0;
         for p in players {
             let Some(level) = p.level(host) else { continue };
             let Some(pp) = p.entity().position(host) else { continue };
-            let min = [pp[0] - 128.0, pp[1] - 64.0, pp[2] - 128.0];
-            let max = [pp[0] + 128.0, pp[1] + 64.0, pp[2] + 128.0];
+            let min = [pp[0] - 56.0, pp[1] - 32.0, pp[2] - 56.0];
+            let max = [pp[0] + 56.0, pp[1] + 32.0, pp[2] + 56.0];
             for e in level.entities_in(host, min, max).unwrap_or_default() {
-                if entity_kind(host, e).as_deref() != Some("minecraft:creeper") {
-                    continue;
-                }
-                let eid = e.id();
-                if rt.creeper_adjusted.contains(&eid) {
-                    continue;
-                }
-                if let Some(living) = host.living(e) {
-                    if living.set_attribute_base(host, "minecraft:follow_range", 5.0) {
-                        rt.creeper_adjusted.insert(eid);
+                if adjusted>=32 {return}
+                let eid=e.id();
+                if !seen.insert(eid) || entity_kind(host,e).as_deref()!=Some("minecraft:creeper"){continue}
+                let Some(uuid)=e.uuid(host) else{continue};
+                if RUNTIME.lock().unwrap().creeper_adjusted.get(&eid)==Some(&uuid){continue}
+                if let Some(living)=host.living(e){
+                    if living.set_attribute_base(host,"minecraft:follow_range",5.0){
+                        RUNTIME.lock().unwrap().creeper_adjusted.insert(eid,uuid);
+                        adjusted+=1;
                     }
                 }
             }
@@ -2373,7 +2412,23 @@ impl ZombieApocalypse {
         let Some(level) = first.level(host) else { return };
         let Some(day_time) = level.day_time(host) else { return };
         let day = day_from_time(day_time);
-        if day < 40 { return; }
+        if day < 40 && !RUNTIME.lock().unwrap().horde.active { return; }
+
+        // Rebind native entity IDs from persistent event tags after a world reload.
+        // The regular combat scan also rebinds tagged members as chunks are revisited.
+        let rebind={
+            let rt=RUNTIME.lock().unwrap();
+            (rt.horde.active && rt.horde.rebind).then_some((rt.horde.event_id,rt.horde.target))
+        };
+        if let Some((event_id,target))=rebind {
+            let members=collect_horde_members(host,level,&targets,&horde_tag(event_id),false,save_rules::issue_cap(target) as usize);
+            let mut rt=RUNTIME.lock().unwrap();
+            if rt.horde.event_id==event_id {
+                rt.horde.ids=members.keys().copied().collect();
+                rt.horde.member_uuids=members;
+                rt.horde.rebind=false;
+            }
+        }
 
         let mut announce: Vec<(Notice, bool, bool)> = Vec::new();
         let start_now = {
@@ -2391,7 +2446,14 @@ impl ZombieApocalypse {
                     rt.horde.active = false;
                     rt.horde.warned = false;
                     rt.horde.ids.clear();
+                    rt.horde.member_uuids.clear();
                     rt.horde.spawn_pending = 0;
+                    rt.horde.reserved = 0;
+                    rt.horde.spawned_total = 0;
+                    rt.horde.event_id = 0;
+                    rt.horde.target = 0;
+                    rt.horde.timer = 0;
+                    rt.horde.rebind = false;
                     announce.push((Notice::HordeExpired, true, false));
                 }
                 false
@@ -2400,90 +2462,125 @@ impl ZombieApocalypse {
 
         if start_now {
             let target = 150 + rand_range(0, 150);
-            let next_day = day + 8 + rand_range(0, 4) as i64;
-            let mut ids = HashSet::new();
-            for p in &targets {
-                let Some(pp) = p.entity().position(host) else { continue };
-                let player_living = host.living(p.entity());
-                let existing = level.entities_in(
-                    host,
-                    [pp[0] - 150.0, pp[1] - 64.0, pp[2] - 150.0],
-                    [pp[0] + 150.0, pp[1] + 64.0, pp[2] + 150.0],
-                ).unwrap_or_default();
-                for e in existing {
-                    let Some(kind) = entity_kind(host, e) else { continue };
-                    if !is_infector(&kind) || !e.is_alive(host).unwrap_or(false) || !ids.insert(e.id()) {
-                        continue;
-                    }
-                    if let (Some(mob), Some(pl)) = (host.mob(e), player_living) {
-                        let _ = mob.set_target(host, Some(pl));
-                    }
-                }
-            }
+            let next_day = day.saturating_add(8 + rand_range(0, 4) as i64);
+            let event_id=(((u64::from(rand_u32())<<32)|u64::from(rand_u32()))
+                ^ (day as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+                ^ level.seed(host).unwrap_or(0) as u64).max(1);
+            let members=collect_horde_members(host,level,&targets,&horde_tag(event_id),true,target as usize);
             let mut rt = RUNTIME.lock().unwrap();
             rt.horde.active = true;
             rt.horde.timer = HORDE_TICKS;
             rt.horde.target = target;
+            rt.horde.event_id = event_id;
+            rt.horde.reserved = 0;
+            rt.horde.spawned_total = 0;
+            rt.horde.rebind = false;
             // A single shared budget prevents a separate 300-mob burst per player.
-            rt.horde.spawn_pending = (target - ids.len() as i32).max(0);
-            rt.horde.ids = ids.into_iter().collect();
+            rt.horde.spawn_pending = (target - members.len() as i32).max(0);
+            rt.horde.ids = members.keys().copied().collect();
+            rt.horde.member_uuids=members;
             rt.horde.warned = true;
             rt.horde.next_day = next_day;
             announce.push((Notice::HordeStart, true, true));
         }
+        if announce.iter().any(|(n,_,_)|matches!(n,Notice::HordeWarn|Notice::HordeStart|Notice::HordeExpired)){
+            let _=persistence::checkpoint(host,false);
+        }
 
-        let (active, timer, ids) = {
+        let (active, timer, members) = {
             let rt = RUNTIME.lock().unwrap();
             (rt.horde.active, rt.horde.timer, if rt.horde.active && rt.horde.timer % 20 == 0 {
-                rt.horde.ids.clone()
-            } else { Vec::new() })
+                rt.horde.member_uuids.clone()
+            } else { HashMap::new() })
         };
         if active && timer % 20 == 0 {
-            let live: Vec<u32> = ids.into_iter()
-                .filter(|id| host.entity(*id).is_some_and(|e| e.is_alive(host).unwrap_or(false)))
+            let live: HashMap<u32,u128> = members.into_iter()
+                .filter(|(id,uuid)| host.entity(*id).is_some_and(|e| e.is_alive(host)==Some(true) && e.uuid(host)==Some(*uuid)))
                 .collect();
             let mut rt = RUNTIME.lock().unwrap();
-            rt.horde.ids = live;
+            rt.horde.ids=live.keys().copied().collect();
+            rt.horde.member_uuids=live;
             if timer % 200 == 0 {
                 announce.push((Notice::HordeStatus(rt.horde.ids.len()), false, true));
             }
             if timer % 100 == 0 && rt.horde.ids.len() < 50 && rt.horde.spawn_pending == 0 && rand_f64() < 0.4 {
+                let remaining=(save_rules::issue_cap(rt.horde.target)-rt.horde.spawned_total).max(0);
                 rt.horde.spawn_pending = (20 + rand_range(0, 29))
-                    .min((rt.horde.target - rt.horde.ids.len() as i32).max(0));
+                    .min((rt.horde.target - rt.horde.ids.len() as i32).max(0)).min(remaining);
             }
         }
         if active {
-            let budget = RUNTIME.lock().unwrap().horde.spawn_pending.clamp(0, HORDE_SPAWN_BUDGET);
-            let mut added = Vec::new();
+            // Charge a small batch to the world checkpoint before summoning.
+            // It limits duplicate spawns after crashes without writing every tick.
+            let reserve={
+                let mut rt=RUNTIME.lock().unwrap();
+                if rt.horde.reserved==0 && rt.horde.spawn_pending>0 {
+                    let n=save_rules::reserve(rt.horde.spawn_pending,rt.horde.spawned_total,rt.horde.target);
+                    rt.horde.reserved=n;
+                    if n==0 {rt.horde.spawn_pending=0;}
+                    n>0
+                } else {false}
+            };
+            if reserve {let _=persistence::checkpoint(host,false);}
+            let (budget,tag)={
+                let rt=RUNTIME.lock().unwrap();
+                (rt.horde.spawn_pending.min(rt.horde.reserved).clamp(0,HORDE_SPAWN_BUDGET),horde_tag(rt.horde.event_id))
+            };
+            let mut issued=0;
+            let mut added=Vec::new();
             for i in 0..budget {
                 let p = targets[((timer as usize).wrapping_add(i as usize)) % targets.len()];
                 let Some(pp) = p.entity().position(host) else { continue };
-                // Prefer the intended distant ring, but mobile players may only have closer chunks loaded.
                 let at = safe_spawn_at(host, level, horde_ring_point(pp, 100.0, 150.0))
                     .or_else(|| safe_spawn_at(host, level, horde_ring_point(pp, 32.0, 64.0)));
                 let Some(at) = at else { continue };
                 let target_living = host.living(p.entity());
-                if let Some(id) = summon_horde_member(host, pick_horde_kind(), at, target_living) {
-                    added.push(id);
+                if let Some(id) = summon_horde_member(host, pick_horde_kind(), at, target_living,&tag) {
+                    issued+=1;
+                    if let Some(uuid)=host.entity(id).and_then(|e|e.uuid(host)){added.push((id,uuid));}
                 }
             }
             let mut rt = RUNTIME.lock().unwrap();
-            rt.horde.spawn_pending = (rt.horde.spawn_pending - added.len() as i32).max(0);
-            rt.horde.ids.extend(added);
+            rt.horde.spawn_pending = (rt.horde.spawn_pending - issued).max(0);
+            rt.horde.reserved = (rt.horde.reserved - issued).max(0);
+            rt.horde.spawned_total = rt.horde.spawned_total.saturating_add(issued);
+            for (id,uuid) in added {
+                if rt.horde.member_uuids.insert(id,uuid).is_none(){rt.horde.ids.push(id);}
+            }
         }
         for (notice, chat, bar) in announce {
             for p in players {
                 let lang = player_lang(p.uuid());
                 let msg = notice_text(notice, &lang);
-                if chat {
-                    let _ = p.tell(host, Text::literal(msg.clone()));
-                }
-                if bar {
-                    let _ = p.action_bar(host, Text::literal(msg.clone()));
-                }
+                if chat { let _ = p.tell(host, Text::literal(msg.clone())); }
+                if bar { let _ = p.action_bar(host, Text::literal(msg.clone())); }
             }
         }
     }
+}
+
+fn horde_tag(id:u64)->String{format!("za_horde_{id:016x}")}
+
+fn collect_horde_members(host:&mut dyn ServerHost,level:LevelRef,targets:&[PlayerRef],tag:&str,mark:bool,cap:usize)->HashMap<u32,u128>{
+    let mut members=HashMap::new();
+    for p in targets {
+        let Some(pp)=p.entity().position(host) else{continue};
+        let player_living=host.living(p.entity());
+        let existing=level.entities_in(host,[pp[0]-150.,pp[1]-64.,pp[2]-150.],
+            [pp[0]+150.,pp[1]+64.,pp[2]+150.]).unwrap_or_default();
+        for e in existing {
+            if members.len()>=cap{return members}
+            if members.contains_key(&e.id()) || e.is_alive(host)!=Some(true) ||
+                !entity_kind(host,e).is_some_and(|k|is_infector(&k)) {continue}
+            let Some(uuid)=e.uuid(host) else{continue};
+            if mark {
+                if !e.add_tag(host,tag){continue}
+                if let (Some(mob),Some(pl))=(host.mob(e),player_living){let _=mob.set_target(host,Some(pl));}
+            } else if !e.tags(host).is_some_and(|tags|tags.iter().any(|t|t==tag)) {continue}
+            members.insert(e.id(),uuid);
+        }
+    }
+    members
 }
 
 fn _keep_unused(_: Option<&[u8]>) {}

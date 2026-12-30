@@ -415,11 +415,17 @@ fn guard_feedback(host: &mut dyn ServerHost) {
     }
 }
 
-fn refresh_queue(host: &dyn ServerHost, targets: &[Target]) {
-    let horde_ids = {
+fn refresh_queue(host: &dyn ServerHost, targets: &[Target],now:u64) {
+    let (horde_ids,event_id)={
         let rt=RUNTIME.lock().unwrap();
-        if rt.horde.active { rt.horde.ids.clone() } else { Vec::new() }
+        if rt.horde.active { (rt.horde.ids.clone(),rt.horde.event_id) } else { (Vec::new(),0) }
     };
+    let tag=(event_id!=0).then(||horde_tag(event_id));
+    let mut rebound=Vec::new();
+    let sample_projectiles=now%10==0;
+    let old_projectiles=if sample_projectiles {RUNTIME.lock().unwrap().seen_projectiles.clone()} else {HashSet::new()};
+    let mut projectiles=HashSet::new();
+    let mut loud_players=HashSet::new();
     let mut seen=HashSet::new();
     let mut order=Vec::new();
     for id in horde_ids {
@@ -430,13 +436,41 @@ fn refresh_queue(host: &dyn ServerHost, targets: &[Target]) {
         let entities=p.level.entities_in(host,[x-40.,y-24.,z-40.],[x+40.,y+24.,z+40.]).unwrap_or_default();
         for e in entities {
             if seen.contains(&e.id()) { continue; }
-            if entity_kind(host,e).is_some_and(|k|is_infector(&k)) && e.is_alive(host)==Some(true) {
+            let Some(kind)=entity_kind(host,e) else{continue};
+            if sample_projectiles && matches!(kind.as_str(),"minecraft:arrow"|"minecraft:spectral_arrow"|"minecraft:trident") {
+                if projectiles.insert(e.id()) && !old_projectiles.contains(&e.id()) {
+                    if let Some(owner)=host.projectile(e).and_then(|p|p.owner(host)){
+                        if let Some(shooter)=targets.iter().find(|p|p.player.entity().id()==owner.id()){
+                            loud_players.insert(shooter.uuid);
+                        }
+                    }
+                }
+                continue;
+            }
+            if is_infector(&kind) && e.is_alive(host)==Some(true) {
                 seen.insert(e.id()); order.push(e.id());
+                if tag.as_ref().is_some_and(|tag|e.tags(host).is_some_and(|tags|tags.iter().any(|t|t==tag))){
+                    if let Some(uuid)=e.uuid(host){rebound.push((e.id(),uuid));}
+                }
             }
         }
     }
     // Survivors' nearby zombies plus the already loaded event participants.
     let mut rt=RUNTIME.lock().unwrap();
+    if rt.horde.active && rt.horde.event_id==event_id {
+        let cap=crate::save_rules::issue_cap(rt.horde.target) as usize;
+        for (id,uuid) in rebound {
+            if rt.horde.member_uuids.len()>=cap{break}
+            if rt.horde.member_uuids.insert(id,uuid).is_none(){rt.horde.ids.push(id);}
+        }
+    }
+    if sample_projectiles {
+        rt.seen_projectiles=projectiles;
+        for uuid in loud_players {
+            let expiry=now.saturating_add(40);
+            rt.weapon_noise_until.entry(uuid).and_modify(|e|*e=(*e).max(expiry)).or_insert(expiry);
+        }
+    }
     rt.zombie_ids=seen;
     // Keep existing queue order so dense hordes do not starve later IDs.
     let mut queue=std::mem::take(&mut rt.ai_pending);
@@ -448,6 +482,7 @@ pub(crate) fn idle(host: &mut dyn ServerHost) {
     let old={
         let mut rt=RUNTIME.lock().unwrap();
         rt.ai_pending.clear();rt.zombie_ids.clear();rt.noise_until.clear();
+        rt.seen_projectiles.clear();rt.weapon_noise_until.clear();
         rt.pending_guards.clear();
         std::mem::take(&mut rt.brains)
     };
@@ -462,12 +497,12 @@ pub(crate) fn tick(host: &mut dyn ServerHost, all: &[PlayerRef], now: u64) {
     guard_feedback(host);
     let targets=players(host,all,now);
     if targets.is_empty() { idle(host);return; }
-    if now%rules::AI_SCAN_INTERVAL==0 || now==1 { refresh_queue(host,&targets); }
-    let (batch,horde): (Vec<u32>,HashSet<u32>)={
+    if now%rules::AI_SCAN_INTERVAL==0 || now==1 { refresh_queue(host,&targets,now); }
+    let (batch,horde): (Vec<u32>,HashMap<u32,u128>)={
         let mut rt=RUNTIME.lock().unwrap();
         let n=rt.ai_pending.len().min(rules::AI_BUDGET);
         let batch=rt.ai_pending.drain(..n).collect();
-        let horde=if rt.horde.active { rt.horde.ids.iter().copied().collect() } else { HashSet::new() };
+        let horde=if rt.horde.active {rt.horde.member_uuids.clone()} else {HashMap::new()};
         (batch,horde)
     };
     let mut budget=WorkBudget{nav:rules::NAV_BUDGET,shots:rules::SHOT_BUDGET};
@@ -495,7 +530,7 @@ pub(crate) fn tick(host: &mut dyn ServerHost, all: &[PlayerRef], now: u64) {
         }
         let old=RUNTIME.lock().unwrap().brains.remove(&id);
         let mut brain=old.filter(|b|b.uuid==uuid).unwrap_or_else(||Brain::new(uuid,now,pos));
-        drive(host,level,e,living,&kind,stage,horde.contains(&id),&targets,&mut brain,now,&mut budget);
+        drive(host,level,e,living,&kind,stage,horde.get(&id)==Some(&uuid),&targets,&mut brain,now,&mut budget);
         RUNTIME.lock().unwrap().brains.insert(id,brain);
     }
     if now%20==0 {
@@ -513,12 +548,12 @@ pub(crate) fn tick(host: &mut dyn ServerHost, all: &[PlayerRef], now: u64) {
     if now%200==0 {
         let ids:Vec<_>={
             let rt=RUNTIME.lock().unwrap();
-            rt.zombies.keys().chain(rt.worms.keys()).chain(rt.creeper_adjusted.iter()).copied().collect()
+            rt.zombies.keys().chain(rt.worms.keys()).chain(rt.creeper_adjusted.keys()).copied().collect()
         };
         let expired:HashSet<_>=ids.into_iter().filter(|id|!host.entity(*id).is_some_and(|e|e.is_alive(host)==Some(true))).collect();
         let mut rt=RUNTIME.lock().unwrap();
         rt.zombies.retain(|id,_|!expired.contains(id));rt.worms.retain(|id,_|!expired.contains(id));
-        rt.zombie_worms_boost.retain(|id|!expired.contains(id));rt.creeper_adjusted.retain(|id|!expired.contains(id));
+        rt.zombie_worms_boost.retain(|id|!expired.contains(id));rt.creeper_adjusted.retain(|id,_|!expired.contains(id));
         rt.noise_until.retain(|_,t|*t>=now);
     }
 }
