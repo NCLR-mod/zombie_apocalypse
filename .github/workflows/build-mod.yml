@@ -2,7 +2,7 @@ name: build-mod
 
 on:
   push:
-    branches: [main, "codex/gameplay-041"]
+    branches: [main, "codex/gameplay-041", "codex/gameplay-042"]
   workflow_dispatch:
 
 permissions:

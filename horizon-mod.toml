@@ -1,7 +1,7 @@
 id = "zombie_apocalypse"
 name = "惊变一百天"
-version = "0.4.1"
-description = "惊变一百天：按原版 Zombie Apocalypses 1.3.11 移植。丧尸随天数进化，四色月亮，尸潮与感染；感染可用金苹果或抗生素治愈。"
+version = "0.4.2"
+description = "惊变一百天：按原版 Zombie Apocalypses 1.3.11 移植。丧尸随天数进化，持械战斗与障碍追击，四色月亮、尸潮与感染；可用金苹果或抗生素治愈。"
 authors = ["NCLR community"]
 credits = "玩法与美术按 Zombie Apocalypses 1.3.11（作者 NonKungCh，MIT）移植。"
 api = "0.2"
