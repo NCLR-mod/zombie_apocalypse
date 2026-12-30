@@ -2,7 +2,7 @@ name: build-mod
 
 on:
   push:
-    branches: [main]
+    branches: [main, "codex/gameplay-041"]
   workflow_dispatch:
 
 permissions:
@@ -26,6 +26,11 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
+
+      - name: Run pure gameplay rule tests
+        run: |
+          rustc --edition=2024 --test src/rules.rs -o "$RUNNER_TEMP/za-rules-tests"
+          "$RUNNER_TEMP/za-rules-tests"
 
       - name: Clone NCLR
         run: |
@@ -103,6 +108,7 @@ jobs:
 
           mkdir -p "$GITHUB_WORKSPACE/dist"
           cp "$HMOD" "$GITHUB_WORKSPACE/dist/$MOD_ID.hmod"
+          cp "$HMOD" "$GITHUB_WORKSPACE/dist/惊变一百天.hmod"
           cp "$STAGE/mod.wasm" "$GITHUB_WORKSPACE/dist/$MOD_ID-$MOD_VERSION.wasm"
           (cd "$GITHUB_WORKSPACE/dist" && shasum -a 512 "$MOD_ID.hmod" > SHA512SUMS)
           (cd "$GITHUB_WORKSPACE" && zip -q -r "dist/$MOD_ID-$MOD_VERSION-hmod.zip" dist/"$MOD_ID.hmod" dist/SHA512SUMS)
@@ -120,6 +126,7 @@ jobs:
           if-no-files-found: error
 
       - name: Publish GitHub Release
+        if: github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
