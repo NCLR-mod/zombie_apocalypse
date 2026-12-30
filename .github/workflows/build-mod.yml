@@ -33,7 +33,8 @@ jobs:
       - name: Clone NCLR
         run: |
           set -euxo pipefail
-          git clone --depth 1 https://github.com/NativeCraftLauncherRust/NCLR.git "$RUNNER_TEMP/NCLR"
+          git clone --depth 1 --branch V2.3.3 https://github.com/NativeCraftLauncherRust/NCLR.git "$RUNNER_TEMP/NCLR"
+          test "$(git -C "$RUNNER_TEMP/NCLR" rev-parse HEAD)" = "a23c3412ca886a93da8d84fd76fb69b6138f1bbe"
 
       - name: Prepare Horizon
         env:
@@ -42,6 +43,9 @@ jobs:
           set -euxo pipefail
           cd "$RUNNER_TEMP/NCLR/scripts"
           bash prepare-horizon.sh
+
+      - name: Prepare installed-NCLR compatibility fixture
+        run: python3 tools/prepare_nclr_compat.py "$RUNNER_TEMP/horizon" --verifier
 
       - name: Build mod tools and wasm-std
         env:
@@ -92,6 +96,9 @@ jobs:
           test -f "$HMOD"
 
           "$HORIZON_DIR/target/fast/nclr-wasm-verify" \
+            "$RUNNER_TEMP/wasm-std" "$HMOD"
+
+          ZA_VERIFY_NCLR_231=1 "$HORIZON_DIR/target/fast/nclr-wasm-verify" \
             "$RUNNER_TEMP/wasm-std" "$HMOD"
 
           mkdir -p "$GITHUB_WORKSPACE/dist"

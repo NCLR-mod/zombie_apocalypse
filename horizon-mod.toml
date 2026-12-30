@@ -1,6 +1,6 @@
 id = "zombie_apocalypse"
 name = "惊变一百天"
-version = "0.3.0"
+version = "0.3.1"
 description = "惊变一百天。丧尸随时间进化，昼夜尸群会感知噪音、受伤玩家和光源。感染可用金苹果或抗生素治愈。第 45 天起，尸潮分批来袭，进度随世界保存。探索废弃聚落，搜刮物资，在末日雾气和特殊月夜中求生。"
 authors = ["NCLR community"]
 credits = "玩法参考惊变一百天整合包及 Zombie Apocalypses、ZenXArch's Zombie Apocalypse 的开源规则。"
@@ -10,5 +10,5 @@ capabilities = ["registries"]
 wasm_memory_mib = 128
 
 [wasm]
-sha512 = "6e3c8bc8195ae89295672d1a94af2f7ee701f1f7eb8e855ffd3f773a52e92c79447b94a1473902f60a6772aeda14cae690d182dd62e28a1f605995567391c9d4"
+sha512 = "eccf6ed711e4cf8bb876d3531b4522afa358efe35b5ffba5b3adedf71d60478f601d20d95a0d4e489802e2b0fc2a30d55ffa928b2645a3012766cc9ab7b9ab35"
 toolchain = "1.99.1 58cf8f9c35b355199727627d07ae34a4e2846d67"
