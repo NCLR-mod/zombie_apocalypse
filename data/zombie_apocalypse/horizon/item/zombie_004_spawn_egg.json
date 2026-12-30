@@ -1,8 +1,3 @@
 {
-  "template": "minecraft:zombie_spawn_egg",
-  "components": {
-    "minecraft:entity_data": {
-      "id": "zombie_apocalypse:zombie_004"
-    }
-  }
+  "template": "minecraft:zombie_spawn_egg"
 }

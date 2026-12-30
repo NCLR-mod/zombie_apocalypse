@@ -1,9 +1,15 @@
 {
   "template": "minecraft:zombie",
   "attributes": {
-    "minecraft:max_health": 20,
+    "minecraft:max_health": 6,
     "minecraft:attack_damage": 3,
     "minecraft:movement_speed": 0.23,
-    "minecraft:follow_range": 36
+    "minecraft:follow_range": 16
+  },
+  "sounds": {
+    "ambient": "minecraft:entity.silverfish.ambient",
+    "hurt": "minecraft:entity.silverfish.hurt",
+    "death": "minecraft:entity.silverfish.death",
+    "step": "minecraft:entity.silverfish.step"
   }
 }

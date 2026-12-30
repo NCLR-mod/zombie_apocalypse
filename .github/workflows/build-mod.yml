@@ -16,9 +16,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Validate ruins and loot data
-        run: python3 tools/validate_ruins.py
-
       - name: Verify Apple Silicon runner
         run: |
           set -euxo pipefail

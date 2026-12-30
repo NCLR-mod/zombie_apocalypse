@@ -4,6 +4,6 @@
     "minecraft:max_health": 80,
     "minecraft:attack_damage": 6,
     "minecraft:movement_speed": 0.5,
-    "minecraft:follow_range": 36
+    "minecraft:follow_range": 24
   }
 }
