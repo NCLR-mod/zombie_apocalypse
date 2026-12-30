@@ -49,24 +49,28 @@ fn location(host:&dyn ServerHost,level:LevelRef,bounds:[i32;6],role:Role)->Optio
     if bounds[3]-bounds[0]<8 || bounds[5]-bounds[2]<8 { return None; }
     let cx=bounds[0]+(bounds[3]-bounds[0])/2;
     let cz=bounds[2]+(bounds[5]-bounds[2])/2;
-    let dy=[1,2,0,3];
     let grid=[0,-3,3,-6,6];
-    for y in dy {
-        for &dx in &grid {
-            for &dz in &grid {
-                let x=cx+dx;
-                let z=cz+dz;
-                if x<=bounds[0]+1 || x>=bounds[3]-1 || z<=bounds[2]+1 || z>=bounds[5]-1 {continue}
-                let foot=[x,bounds[1]+y,z];
-                if !clear_spawn(host,level,foot,role) {continue}
-                let at=[x as f64+0.5,foot[1] as f64,z as f64+0.5];
-                let spread=if role==Role::Guard {1.2} else {0.7};
-                let empty=level.entities_in(host,[at[0]-spread,at[1],at[2]-spread],
-                    [at[0]+spread,at[1]+3.,at[2]+spread]).is_some_and(|list|
-                        list.into_iter().all(|e|host.living(e).is_none()));
-                if empty {return Some(at)}
-            }
-        }
+    let phase=((crate::SERVER_TICK.load(Ordering::Relaxed)/100)
+        .wrapping_mul(7).wrapping_add(u64::from(role.bit())*3)%25) as usize;
+    // Search all 25 floor candidates but at most seven elevated/low fallbacks
+    // per tick; repeated failed attempts rotate their order through the plot.
+    let fallback=[2,0,3][(phase/5)%3];
+    for i in 0..32 {
+        let j=(phase+i)%25;
+        let dx=grid[j/5];
+        let dz=grid[j%5];
+        let y=if i<25 {1} else {fallback};
+        let x=cx+dx;
+        let z=cz+dz;
+        if x<=bounds[0]+1 || x>=bounds[3]-1 || z<=bounds[2]+1 || z>=bounds[5]-1 {continue}
+        let foot=[x,bounds[1]+y,z];
+        if !clear_spawn(host,level,foot,role) {continue}
+        let at=[x as f64+0.5,foot[1] as f64,z as f64+0.5];
+        let spread=if role==Role::Guard {1.2} else {0.7};
+        let empty=level.entities_in(host,[at[0]-spread,at[1],at[2]-spread],
+            [at[0]+spread,at[1]+3.,at[2]+spread]).is_some_and(|list|
+                list.into_iter().all(|e|host.living(e).is_none()));
+        if empty {return Some(at)}
     }
     None
 }
@@ -107,6 +111,13 @@ fn spawn_one(host:&mut dyn ServerHost,level:LevelRef,chunk:[i32;2],bounds:[i32;6
     if let Some(e)=host.entity(id) {
         let _=e.add_tag(host,role.tag());
         let _=e.add_tag(host,&tag);
+        // Don't leave an unrecognized villager that can never use its supply
+        // role. Only a positively observed missing tag triggers a rollback.
+        if e.tags(host).is_some_and(|tags|!tags.iter().any(|t|t==role.tag())||!tags.iter().any(|t|t==&tag)) {
+            let _=e.discard(host);
+            if e.is_alive(host)!=Some(true) {let _=reserve(host,&path,mask);}
+            return false;
+        }
         if let Some(merchant)=host.merchant(e) {
             let profession=if role==Role::Medic {"minecraft:cleric"} else {"minecraft:weaponsmith"};
             let _=merchant.set_profession(host,profession);
@@ -180,6 +191,11 @@ fn supply_trade(host:&mut dyn ServerHost,player:PlayerRef,role:Role)->Interactio
     let result=host.transaction(|host,tx|{
         let held=host.living(player.entity()).and_then(|l|l.hand_item(host,Hand::Main)).ok_or(())?;
         if held.item().id(host)!="minecraft:emerald" || held.count()<price {return Err(())}
+        if held.count()==price {
+            // Exact payment frees the hand slot even if every other slot is full.
+            player.set_inventory_slot(host,slot,Some(product.clone())).map_err(|_|())?;
+            return Ok(());
+        }
         player.set_inventory_slot(host,slot,held.shrink(price)).map_err(|_|())?;
         let resource=ItemResource::of(&product);
         let mut left=amount;

@@ -54,11 +54,21 @@ fn fire(host: &mut dyn ServerHost, player: PlayerRef, hand: Hand) -> Interaction
         return InteractionResult::Fail;
     }
 
-    // Inventory edits are transactional. If projectile creation or configuration
-    // fails, discard the entity and let the transaction roll back both slots.
+    // Create/configure the native projectile outside the item transaction.
+    // Some engine backends restrict world mutations while a slot transaction
+    // is open. No world tick occurs during this synchronous callback; a
+    // rejected payment discards the projectile before it can travel.
     let Some(arrow_stack)=item_stack(host,"minecraft:arrow") else { return InteractionResult::Fail };
     let Ok(arrow_kind)=Identifier::parse("minecraft:arrow") else { return InteractionResult::Fail };
-    let mut spawned=None;
+    let Some(projectile)=host.spawn_projectile_from_rotation(living,&arrow_kind,&arrow_stack,0.,2.1,3.) else {
+        set_retry(uuid,now);
+        return InteractionResult::Fail;
+    };
+    if !projectile.set_base_damage(host,2.7) || !projectile.set_pickup(host,ArrowPickup::Disallowed) {
+        let _=projectile.entity().discard(host);
+        set_retry(uuid,now);
+        return InteractionResult::Fail;
+    }
     let result=host.transaction(|host,_| {
         let current=host.living(player.entity()).and_then(|l| l.hand_item(host,Hand::Main)).ok_or(())?;
         if current!=held || player.selected_slot(host).and_then(|s|u32::try_from(s).ok())!=Some(slot) {
@@ -75,16 +85,10 @@ fn fire(host: &mut dyn ServerHost, player: PlayerRef, hand: Hand) -> Interaction
             });
             player.set_inventory_slot(host,slot,next).map_err(|_|())?;
         }
-        let projectile=host.spawn_projectile_from_rotation(living,&arrow_kind,&arrow_stack,0.,2.1,3.).ok_or(())?;
-        // Keep a handle even when later validation fails.
-        spawned=Some(projectile.entity());
-        if !projectile.set_base_damage(host,2.7) || !projectile.set_pickup(host,ArrowPickup::Disallowed) {
-            return Err(());
-        }
         Ok(())
     });
     if result.is_err() {
-        if let Some(entity)=spawned { let _=entity.discard(host); }
+        let _=projectile.entity().discard(host);
         set_retry(uuid,now);
         return InteractionResult::Fail;
     }
@@ -100,8 +104,10 @@ fn fire(host: &mut dyn ServerHost, player: PlayerRef, hand: Hand) -> Interaction
 #[mod_api::horizon_part]
 impl ItemPart for LauncherPart {
     fn use_item(&self, side: HostSide<'_>, e: &mut UseItemEvent<'_>) -> Option<InteractionResult> {
-        let HostSide::Server(host)=side else { return None };
         if e.hand!=Hand::Main { return None; }
+        // A launcher inherits the stick's inert native use; accept the client
+        // interaction so the authoritative server receives the main-hand use.
+        let HostSide::Server(host)=side else { return Some(InteractionResult::Success) };
         let player=host.player(e.player)?;
         Some(fire(host,player,e.hand))
     }

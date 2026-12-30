@@ -1,8 +1,8 @@
-# Emergency equipment regression (0.4.5)
+# Emergency equipment regression (0.4.5–0.4.8)
 
 - Original patrol blade: native sword behavior, extended durability.
 - Original emergency launcher: manually driven single-use native arrow
-  projectile, one rescue bolt and one durability point per survival shot.
+  projectile, one rescue bolt and one durability point per survival shot. The native projectile is configured before the slot transaction; rejected payment discards it synchronously.
   The game item uses the existing vanilla crossbow texture and sounds.
   It is an abstract Minecraft survival tool, not a replica of a real weapon.
 - Rescue bolts: inventory/hotbar/offhand ammo, not projectile pickup loot.

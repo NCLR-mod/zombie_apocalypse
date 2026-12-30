@@ -1,4 +1,4 @@
-# Inhabited survivor station (0.4.6)
+# Inhabited survivor station (0.4.6–0.4.8)
 
 The original survivor station now has a distinct native structure ID. Only
 nearby, already-loaded station pieces are eligible. The camp receives one
@@ -29,7 +29,7 @@ Device verification:
 3. Spawn custom infected nearby; native guard attacks when appropriate.
    Unrelated golems/villagers elsewhere remain vanilla.
 4. Right-click a medic holding exactly 6 emeralds; verify one antibiotic is
-   delivered. Try with 5. Try with a full inventory and more than 6 emeralds,
+   delivered. Try with 5. With exactly 6 and a full inventory, the product should replace the freed payment slot. Try with a full inventory and more than 6 emeralds,
    where the payment slot cannot fit the product: payment must roll back.
 5. Right-click the supplier with three emeralds; four rescue bolts should be
    delivered. Normal hand interactions still open native merchant trading.

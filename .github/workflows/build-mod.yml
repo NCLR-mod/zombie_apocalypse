@@ -2,7 +2,7 @@ name: build-mod
 
 on:
   push:
-    branches: [main, "codex/gameplay-041", "codex/gameplay-042", "codex/gameplay-043", "codex/gameplay-044", "codex/gameplay-045", "codex/gameplay-046", "codex/gameplay-047"]
+    branches: [main, "codex/gameplay-041", "codex/gameplay-042", "codex/gameplay-043", "codex/gameplay-044", "codex/gameplay-045", "codex/gameplay-046", "codex/gameplay-047", "codex/gameplay-048"]
   workflow_dispatch:
 
 permissions:
@@ -62,11 +62,55 @@ jobs:
       - name: Prepare installed-NCLR compatibility fixture
         run: python3 tools/prepare_nclr_compat.py "$RUNNER_TEMP/horizon" --verifier
 
+      - name: Resolve exact SDK tool-cache identity
+        id: sdk-cache-id
+        run: |
+          set -euxo pipefail
+          # No fallback keys: the guest ABI must never use tools or wasm-std
+          # compiled for a different NCLR source, compatibility fixture or Rust.
+          identity=$(
+            {
+              git -C "$RUNNER_TEMP/NCLR" rev-parse HEAD
+              rustc -vV
+              cargo -V
+              uname -m
+              sw_vers -productVersion
+              shasum -a 256 tools/prepare_nclr_compat.py
+              if test -f "$RUNNER_TEMP/horizon/Cargo.lock"; then
+                shasum -a 256 "$RUNNER_TEMP/horizon/Cargo.lock" | awk '{print $1}'
+              else
+                # No reusable key when dependency resolution has not been pinned.
+                echo "unlocked-$GITHUB_SHA"
+              fi
+            } | shasum -a 256 | awk '{print $1}'
+          )
+          echo "key=nclr-tools-v1-$identity" >> "$GITHUB_OUTPUT"
+
+      - name: Restore exact SDK tools
+        id: sdk-cache
+        uses: actions/cache@v4
+        continue-on-error: true
+        with:
+          key: ${{ steps.sdk-cache-id.outputs.key }}
+          path: |
+            ${{ runner.temp }}/horizon/target/fast/cargo-horizon-mod
+            ${{ runner.temp }}/horizon/target/fast/nclr-wasm-verify
+            ${{ runner.temp }}/wasm-std/horizon-wasm-std.wasm
+            ${{ runner.temp }}/nclr-tool-cache.sha512
+
       - name: Build mod tools and wasm-std
         env:
           HORIZON_DIR: ${{ runner.temp }}/horizon
+          SDK_CACHE_HIT: ${{ steps.sdk-cache.outputs.cache-hit }}
         run: |
           set -euxo pipefail
+          if [[ "$SDK_CACHE_HIT" == "true" ]] && \
+             test -x "$HORIZON_DIR/target/fast/cargo-horizon-mod" && \
+             test -x "$HORIZON_DIR/target/fast/nclr-wasm-verify" && \
+             (cd "$RUNNER_TEMP" && shasum -a 512 -c nclr-tool-cache.sha512); then
+            echo "Using verified tools for this exact NCLR SDK and Rust toolchain."
+            exit 0
+          fi
           cd "$HORIZON_DIR"
           CARGO_INCREMENTAL=0 cargo build \
             --manifest-path "$HORIZON_DIR/Cargo.toml" \
@@ -78,6 +122,9 @@ jobs:
           mkdir -p "$RUNNER_TEMP/wasm-std"
           PATH="$HORIZON_DIR/target/fast:$PATH" \
             cargo horizon-mod wasm-std "$RUNNER_TEMP/wasm-std/horizon-wasm-std.wasm"
+          (cd "$RUNNER_TEMP" && shasum -a 512 \
+            horizon/target/fast/cargo-horizon-mod horizon/target/fast/nclr-wasm-verify \
+            wasm-std/horizon-wasm-std.wasm > nclr-tool-cache.sha512)
 
       - name: Build and package hmod
         env:
