@@ -9,6 +9,8 @@ use mod_api::ModelPart;
 mod render_models;
 mod rules;
 mod combat;
+mod atmosphere_rules;
+mod environment;
 use rules::{short_kind, first_spawn_day, clone_rolls, scaled_health, horde_expired, INFECTION_HITS, INFECTION_TICKS, HORDE_TICKS, HORDE_SPAWN_BUDGET};
 use mod_api::{
     ActiveEffect, BlockEntityDrawContext, BuildCreativeModeTabContentsEvent, EntitySizeEvent, BlockEntityPart, BlockEntityTickEvent, BlockEntityTickReply, BlockEntityTicksEvent, BlockPart,
@@ -32,7 +34,7 @@ const INFECTION_ID: &str = "zombie_apocalypse:infection";
 static RNG: AtomicU64 = AtomicU64::new(0x2E5A_43D2_9B17_1C0B);
 static SERVER_TICK: AtomicU64 = AtomicU64::new(0);
 static HUD_TOKEN: Mutex<Option<ToClient<HudState>>> = Mutex::new(None);
-static HUD: Mutex<Option<HudState>> = Mutex::new(None);
+static HUD: Mutex<Option<environment::HudSnapshot>> = Mutex::new(None);
 static SWING_TOKEN: Mutex<Option<ToClient<SwingState>>> = Mutex::new(None);
 static CLIENT_SWINGS: LazyLock<Mutex<HashSet<u32>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
 static CLIENT_ATTACKS: LazyLock<Mutex<HashMap<u32, f32>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
@@ -254,6 +256,11 @@ fn is_monster_kind(kind: &str) -> bool {
             | "zombified_piglin" | "hoglin" | "zoglin" | "breeze" | "creaking" | "giant"
             | "vex" | "warden" | "shulker"
     ) || kind.starts_with("zombie_apocalypse:zombie")
+}
+
+fn infection_remaining_secs(host: &dyn Host, p: PlayerRef) -> i32 {
+    host.living(p.entity()).and_then(|l| l.effect(host,host.effect_key(INFECTION_ID)?))
+        .map(|e| e.duration.max(0).saturating_add(19) / 20).unwrap_or(0)
 }
 
 fn day_from_time(day_time: i64) -> i64 {
@@ -1335,6 +1342,8 @@ fn broadcast_swings(host: &mut dyn ServerHost, players: &[PlayerRef]) {
 impl Hooks for ZombieApocalypse {
     fn register(&self, registrar: &mut dyn Registrar, _cx: &RegistrationContext) {
         let _ = registrar.register_setting(SettingSpec::toggle("show_hud", "显示惊变状态", true));
+        let _ = registrar.register_setting(SettingSpec::toggle("apocalypse_fog", "末日雾气", true));
+        let _ = registrar.register_setting(SettingSpec::toggle("colored_moonlight", "特殊月夜色调", true));
 
         let item = registrar.item_key("zombie_apocalypse:medicine_vials");
         registrar.item_part(item, VialPart);
@@ -1360,7 +1369,7 @@ impl Hooks for ZombieApocalypse {
         let token = view.play_to_client_typed(
             PayloadId(HUD_CHANNEL.to_owned()),
             |value: HudState, _cx: &mut dyn IPayloadContext| {
-                *HUD.lock().unwrap() = Some(value);
+                environment::receive(value);
                 Ok(())
             },
         );
@@ -1794,7 +1803,19 @@ impl Hooks for ZombieApocalypse {
     fn server_stopped(&self, _host: &mut dyn ServerHost, _event: &mut ServerStoppedEvent) {
         SERVER_TICK.store(0, Ordering::Relaxed);
         *RUNTIME.lock().unwrap() = Runtime::new();
-        *HUD.lock().unwrap() = Some(HudState::inactive());
+        environment::reset();
+    }
+
+    fn client_tick_pre(&self, host: &mut dyn ClientHost, _event: &mut mod_api::ClientTickPreEvent) {
+        environment::tick(host);
+    }
+
+    fn render_fog(&self, host: &dyn ClientHost, event: &mut mod_api::RenderFogEvent<'_>) {
+        environment::render_fog(host,event);
+    }
+
+    fn compute_sky_color(&self, host: &dyn ClientHost, event: &mut mod_api::ComputeSkyColorEvent<'_>) {
+        environment::sky(host,event);
     }
 
     fn gui_render_post(&self, host: &dyn ClientHost, event: &mut GuiRenderPostEvent<'_>) {
@@ -1804,27 +1825,27 @@ impl Hooks for ZombieApocalypse {
         if event.gui_hidden || host.observed_screen_id().is_some() {
             return;
         }
-        let Some(state) = HUD.lock().unwrap().clone() else { return };
-        if !state.active {
-            return;
-        }
+        let Some(state) = environment::hud(host) else { return };
         let [width, _height] = event.batch.size();
-        let line1 = format!("第 {} 天 · {}阶段「{}」", state.day, state.stage, state.stage_name);
-        let w1 = event.batch.text_width(&line1);
-        let x1 = ((width - w1) / 2.0).floor().max(2.0);
-        event.batch.text(&line1, [x1, 4.0], 0xFFFF_FFFF, true);
-        let mut y = 15.0;
-        if !state.moon_name.is_empty() {
+        let mut y = 4.0;
+        if state.active {
+            let line1 = format!("第 {} 天 · {}阶段「{}」", state.day, state.stage, state.stage_name);
+            let w1 = event.batch.text_width(&line1);
+            let x1 = ((width - w1) / 2.0).floor().max(2.0);
+            event.batch.text(&line1, [x1, y], 0xFFFF_FFFF, true);
+            y += 11.0;
+        }
+        if state.active && !state.moon_name.is_empty() {
             let line2 = if state.moon_night {
                 format!("{}之夜", state.moon_name)
             } else {
                 format!("今晚{}升起", state.moon_name)
             };
             let w2 = event.batch.text_width(&line2);
-            event.batch.text(&line2, [((width - w2) / 2.0).floor().max(2.0), y], 0xFFFF_6A6A, true);
+            event.batch.text(&line2, [((width - w2) / 2.0).floor().max(2.0), y], environment::moon_hud_color(&state.moon_name), true);
             y += 11.0;
         }
-        if state.horde_active {
+        if state.active && state.horde_active {
             let line = "尸潮进行中";
             let w = event.batch.text_width(line);
             event.batch.text(line, [((width - w) / 2.0).floor().max(2.0), y], 0xFFFF_A040, true);
@@ -2200,9 +2221,20 @@ impl ZombieApocalypse {
     }
 
     fn tick_day_and_moon(&self, host: &mut dyn ServerHost, players: &[PlayerRef]) {
-        let Some(first) = players.iter().find(|p| same_dimension(p, host, "minecraft:overworld")) else { return };
-        let Some(level) = first.level(host) else { return };
-        let Some(day_time) = level.day_time(host) else { return };
+        // Explicitly invalidate the client's overworld state after dimension changes.
+        let token = HUD_TOKEN.lock().unwrap().clone();
+        let overworld_time = players.iter().find(|p| same_dimension(p, host, "minecraft:overworld"))
+            .and_then(|p| p.level(host)).and_then(|level| level.day_time(host).map(|time|(level,time)));
+        if let Some(token) = &token {
+            for p in players {
+                if overworld_time.is_none() || !same_dimension(p,host,"minecraft:overworld") {
+                    let mut hud=HudState::inactive();
+                    hud.infected_secs=infection_remaining_secs(host,*p);
+                    let _ = token.send(host,*p,&hud);
+                }
+            }
+        }
+        let Some((level,day_time)) = overworld_time else { return };
         let is_overworld = true;
         let day = day_from_time(day_time);
         let tod = tick_of_day(day_time);
@@ -2281,17 +2313,10 @@ impl ZombieApocalypse {
 
         // HUD 同步
         let horde_active = RUNTIME.lock().unwrap().horde.active;
-        let token = HUD_TOKEN.lock().unwrap().clone();
         if let Some(token) = token {
             for p in players {
-                let infected_secs = host
-                    .living(p.entity())
-                    .and_then(|l| {
-                        let key = host.effect_key(INFECTION_ID)?;
-                        l.effect(host, key)
-                    })
-                    .map(|e| (e.duration.max(0) + 19) / 20)
-                    .unwrap_or(0);
+                if !same_dimension(p,host,"minecraft:overworld") { continue; }
+                let infected_secs = infection_remaining_secs(host,*p);
                 let moon_name = today_moon.map(|m| m.name().to_owned()).unwrap_or_default();
                 let hud = HudState {
                     active: true,

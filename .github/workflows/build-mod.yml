@@ -2,7 +2,7 @@ name: build-mod
 
 on:
   push:
-    branches: [main, "codex/gameplay-041", "codex/gameplay-042"]
+    branches: [main, "codex/gameplay-041", "codex/gameplay-042", "codex/gameplay-043"]
   workflow_dispatch:
 
 permissions:
@@ -31,6 +31,8 @@ jobs:
         run: |
           rustc --edition=2024 --test src/rules.rs -o "$RUNNER_TEMP/za-rules-tests"
           "$RUNNER_TEMP/za-rules-tests"
+          rustc --edition=2024 --test src/atmosphere_rules.rs -o "$RUNNER_TEMP/za-atmosphere-tests"
+          "$RUNNER_TEMP/za-atmosphere-tests"
 
       - name: Clone NCLR
         run: |
