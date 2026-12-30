@@ -10,6 +10,7 @@ use mod_api::{ModelPart, HostTransaction};
 mod render_models;
 mod horde;
 mod awareness;
+mod environment;
 use horde::Horde;
 #[cfg(test)]
 mod tests;
@@ -1317,6 +1318,8 @@ fn broadcast_swings(host: &mut dyn ServerHost, players: &[PlayerRef]) {
 impl Hooks for ZombieApocalypse {
     fn register(&self, registrar: &mut dyn Registrar, _cx: &RegistrationContext) {
         let _ = registrar.register_setting(SettingSpec::toggle("show_hud", "显示惊变状态", true));
+        let _ = registrar.register_setting(SettingSpec::toggle("apocalypse_fog", "末日雾气", true));
+        let _ = registrar.register_setting(SettingSpec::toggle("colored_moonlight", "特殊月夜环境色", true));
 
         let item = registrar.item_key("zombie_apocalypse:medicine_vials");
         registrar.item_part(item, VialPart);
@@ -1828,6 +1831,21 @@ impl Hooks for ZombieApocalypse {
         WORM_CLIENT.lock().unwrap().clear();
     }
 
+    fn client_level_unload(&self, _host: &mut dyn ClientHost, _event: &mut mod_api::ClientLevelUnloadEvent<'_>) {
+        *HUD.lock().unwrap() = Some(HudState::inactive());
+        CLIENT_SWINGS.lock().unwrap().clear();
+        CLIENT_ATTACKS.lock().unwrap().clear();
+        WORM_CLIENT.lock().unwrap().clear();
+    }
+
+    fn render_fog(&self, host: &dyn ClientHost, event: &mut mod_api::RenderFogEvent<'_>) {
+        environment::render_fog(host,event);
+    }
+
+    fn compute_sky_color(&self, host: &dyn ClientHost, event: &mut mod_api::ComputeSkyColorEvent<'_>) {
+        environment::sky(host,event);
+    }
+
     fn gui_render_post(&self, host: &dyn ClientHost, event: &mut GuiRenderPostEvent<'_>) {
         if !host.setting_bool("show_hud").unwrap_or(true) {
             return;
@@ -1852,7 +1870,7 @@ impl Hooks for ZombieApocalypse {
                 format!("今晚{}升起", state.moon_name)
             };
             let w2 = event.batch.text_width(&line2);
-            event.batch.text(&line2, [((width - w2) / 2.0).floor().max(2.0), y], 0xFFFF_6A6A, true);
+            event.batch.text(&line2, [((width - w2) / 2.0).floor().max(2.0), y], environment::moon_hud_color(&state.moon_name), true);
             y += 11.0;
         }
         if state.horde_active {
