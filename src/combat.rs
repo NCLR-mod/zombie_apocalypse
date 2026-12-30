@@ -415,7 +415,7 @@ fn guard_feedback(host: &mut dyn ServerHost) {
     }
 }
 
-fn refresh_queue(host: &dyn ServerHost, targets: &[Target],now:u64) {
+fn refresh_queue(host: &mut dyn ServerHost, targets: &[Target],now:u64) {
     let (horde_ids,event_id)={
         let rt=RUNTIME.lock().unwrap();
         if rt.horde.active { (rt.horde.ids.clone(),rt.horde.event_id) } else { (Vec::new(),0) }

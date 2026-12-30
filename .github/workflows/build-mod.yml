@@ -88,7 +88,7 @@ jobs:
 
       - name: Restore exact SDK tools
         id: sdk-cache
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         continue-on-error: true
         with:
           key: ${{ steps.sdk-cache-id.outputs.key }}
@@ -125,6 +125,20 @@ jobs:
           (cd "$RUNNER_TEMP" && shasum -a 512 \
             horizon/target/fast/cargo-horizon-mod horizon/target/fast/nclr-wasm-verify \
             wasm-std/horizon-wasm-std.wasm > nclr-tool-cache.sha512)
+
+      # Save after the independently successful SDK build, even when the
+      # subsequent guest compile fails. Never cache guest outputs.
+      - name: Save exact SDK tools
+        if: steps.sdk-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        with:
+          key: ${{ steps.sdk-cache-id.outputs.key }}
+          path: |
+            ${{ runner.temp }}/horizon/target/fast/cargo-horizon-mod
+            ${{ runner.temp }}/horizon/target/fast/nclr-wasm-verify
+            ${{ runner.temp }}/wasm-std/horizon-wasm-std.wasm
+            ${{ runner.temp }}/nclr-tool-cache.sha512
 
       - name: Build and package hmod
         env:

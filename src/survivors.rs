@@ -101,7 +101,7 @@ fn spawn_one(host:&mut dyn ServerHost,level:LevelRef,chunk:[i32;2],bounds:[i32;6
     let kind=if role==Role::Guard {"minecraft:iron_golem"} else {"minecraft:villager"};
     let mut nbt=Compound::new();
     nbt.insert("PersistenceRequired".into(),Tag::Byte(1));
-    nbt.insert("Tags".into(),Tag::List(vec![Tag::String(role.tag().into()),Tag::String(tag.clone().into())]));
+    nbt.insert("Tags".into(),Tag::List(vec![Tag::String(role.tag().into()),Tag::String(tag.as_str().into())]));
     let Some(id)=host.summon(OVERWORLD,kind,at,nbt) else {
         // A confirmed spawn failure can release the reservation; if writing
         // fails, leave it reserved rather than spawning duplicates.

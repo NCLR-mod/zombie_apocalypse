@@ -17,6 +17,11 @@
   gate cache use. Cache unavailability or corruption falls back to a normal
   build, and each package is still independently built and verified. A new
   branch or cache scope can be cold; actual speedup depends on cache availability.
+  Save the independently successful tool build before the guest compilation,
+  so a guest-specific compiler error does not invalidate the SDK cache.
+- Fix the generated SDK API type mismatches reported by the 0.4.7 compile:
+  server entity UUID access requires a mutable host and native NBT JavaString
+  accepts a borrowed string slice rather than an owned String.
 
 No changes to the existing binary textures, structures, event save schema, mod
 ID or weapon/medical prices. The real device interaction checks in
