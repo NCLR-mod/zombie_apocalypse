@@ -172,6 +172,19 @@ def outpost():
     a.vehicle(11,3)
     a.write()
 
+def survivor_station():
+    # A small original, block-built rest stop with medical and workshop rooms.
+    a=District('survivor_station',24,24,105)
+    a.pavement()
+    a.building(1,1,8,8,1,'stone_bricks','clinic')
+    a.building(15,1,8,8,1,'gray_concrete','workshop')
+    a.vehicle(10,15)
+    a.chest(3,1,16,'supplies')
+    a.chest(20,1,16,'residential')
+    for x in (1,2,3,4,5,18,19,20,21,22):
+        a.put(x,1,22,'cobblestone_wall')
+    a.write()
+
 def pool(name,templates):
     return {'fallback':'minecraft:empty','elements':[{'weight':weight,'element':{
         'element_type':'minecraft:single_pool_element','location':'zombie_apocalypse:'+template,
@@ -201,18 +214,18 @@ def loot(name,entries,rare):
         {'rolls':1,'entries':rare+[{'type':'minecraft:empty','weight':20}]}]})
 
 if __name__=='__main__':
-    town('ruined_district_a',0,42);town('ruined_district_b',1,73);outpost()
+    town('ruined_district_a',0,42);town('ruined_district_b',1,73);outpost();survivor_station()
     dump('tags/worldgen/biome/has_ruins.json',{'replace':False,'values':[
         'minecraft:plains','minecraft:sunflower_plains','minecraft:savanna','minecraft:desert','minecraft:meadow']})
     structure('ruined_district',24,10,4271101,[('ruined_district_a',1),('ruined_district_b',1)],12)
-    structure('roadside_outpost',16,7,4271102,[('roadside_outpost',1)],10)
+    structure('roadside_outpost',16,7,4271102,[('roadside_outpost',1),('survivor_station',1)],10)
     loot('clinic',[item('zombie_apocalypse:medicine_vials',12,1,3),item('zombie_apocalypse:medicine_vials_pure_water',10,1,2),
         item('paper',6,1,3),item('glass_bottle',8,1,3),item('zombie_apocalypse:blood_clot',4,1,2)],
         [item('zombie_apocalypse:antibiotics',9),item('zombie_apocalypse:medicine_table',2),item('golden_apple',2)])
     loot('residential',[item('bread',12,1,3),item('apple',9,1,3),item('coal',7,1,4),item('string',6,1,3),
         item('leather',5,1,3),item('torch',7,2,5)], [item('iron_ingot',6,1,2),item('golden_apple',1)])
     loot('supplies',[item('bread',12,2,5),item('cooked_beef',8,1,3),item('baked_potato',10,1,4),
-        item('arrow',8,2,7),item('coal',6,1,4),item('torch',7,2,6)], [item('bow',4),item('shield',2)])
+        item('arrow',8,2,7),item('coal',6,1,4),item('torch',7,2,6)], [item('bow',6),item('crossbow',2),item('shield',2)])
     loot('workshop',[item('iron_nugget',9,2,7),item('iron_ingot',5,1,2),item('copper_ingot',9,2,5),
         item('stick',10,2,5),item('iron_chain',3,1,2),item('redstone',5,1,4)],
-        [item('stone_pickaxe',5),item('iron_axe',2),item('iron_shovel',2)])
+        [item('zombie_apocalypse:patrol_blade',2),item('iron_sword',3),item('stone_pickaxe',5),item('iron_axe',2),item('iron_shovel',2)])

@@ -4,31 +4,31 @@
   "spawners": [
     {
       "type": "zombie_apocalypse:zombie_001",
-      "weight": 20,
+      "weight": 40,
       "minCount": 6,
       "maxCount": 7
     },
     {
       "type": "zombie_apocalypse:zombie_worms",
-      "weight": 15,
+      "weight": 30,
       "minCount": 1,
       "maxCount": 3
     },
     {
       "type": "zombie_apocalypse:zombie_002",
-      "weight": 18,
+      "weight": 36,
       "minCount": 1,
       "maxCount": 2
     },
     {
       "type": "zombie_apocalypse:zombie_003",
-      "weight": 12,
+      "weight": 24,
       "minCount": 1,
       "maxCount": 2
     },
     {
       "type": "zombie_apocalypse:zombie_004",
-      "weight": 10,
+      "weight": 20,
       "minCount": 1,
       "maxCount": 2
     }

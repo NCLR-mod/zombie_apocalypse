@@ -16,5 +16,6 @@
   "entity.zombie_apocalypse.zombie_002": "ผู้ติดเชื้อวิ่งเร็ว",
   "entity.zombie_apocalypse.zombie_003": "ผู้ติดเชื้อยาม",
   "entity.zombie_apocalypse.zombie_004": "ผู้ติดเชื้อชุดป้องกัน",
-  "effect.zombie_apocalypse.infection": "ติดเชื้อ"
+  "effect.zombie_apocalypse.infection": "ติดเชื้อ",
+  "item.zombie_apocalypse.patrol_blade": "ดาบลาดตระเวน"
 }

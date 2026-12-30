@@ -386,6 +386,7 @@ enum Notice {
     HordeWarn,
     HordeStart,
     HordeRetreat,
+    HordeExpired,
     HordeStatus(usize),
 }
 
@@ -443,6 +444,11 @@ fn notice_text(n: Notice, lang: &str) -> String {
             "zh" => "尸潮被击退了！".to_owned(),
             "th" => "§aฝูงซอมบี้ถูกกำจัดแล้ว!".to_owned(),
             _ => "§aThe horde has been defeated!".to_owned(),
+        },
+        Notice::HordeExpired => match lang {
+            "zh" => "尸潮进攻结束，附近可能还有残余丧尸。".to_owned(),
+            "th" => "§eการบุกของฝูงซอมบี้สิ้นสุดแล้ว".to_owned(),
+            _ => "§eThe horde attack has ended; stragglers may remain.".to_owned(),
         },
         Notice::HordeStatus(rem) => match lang {
             "zh" => format!("尸潮来袭中：剩余约 {} 只丧尸。", rem),

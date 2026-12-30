@@ -16,5 +16,6 @@
   "entity.zombie_apocalypse.zombie_002": "Runner Infected",
   "entity.zombie_apocalypse.zombie_003": "Security Infected",
   "entity.zombie_apocalypse.zombie_004": "Heavy Infected",
-  "effect.zombie_apocalypse.infection": "Infection"
+  "effect.zombie_apocalypse.infection": "Infection",
+  "item.zombie_apocalypse.patrol_blade": "Patrol Blade"
 }

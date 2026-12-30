@@ -6,11 +6,19 @@ use mod_api::LightLayer;
 const MAX_ALERTS: usize = 12;
 fn daytime_pressure(stage: i32) -> (u64, usize) {
     match stage {
-        1..=2 => (100, 12),
-        3..=4 => (80, 20),
-        5..=6 => (60, 26),
-        _ => (40, 32),
+        1..=2 => (70, 18),
+        3..=4 => (60, 26),
+        5..=6 => (40, 34),
+        _ => (30, 40),
     }
+}
+
+// Extra night pressure is only active on a blood moon, and never stacks with a horde.
+fn ambient_pressure(stage: i32, night: bool, blood_moon: bool, horde: bool) -> Option<(u64, usize)> {
+    if !night { return Some(daytime_pressure(stage)); }
+    if !blood_moon || horde { return None; }
+    let (interval, limit) = daytime_pressure(stage);
+    Some(((interval.saturating_sub(20)).max(30), (limit + 6).min(40)))
 }
 
 #[derive(Default, Clone, Copy)]
@@ -98,10 +106,14 @@ pub(super) fn tick(host: &mut dyn ServerHost, players: &[PlayerRef], now: u64) {
         }
     }
 
-    // Daylight spawning must not rely on the vanilla night-spawn scheduler.
-    // The world gets at most one ambient spawn attempt per interval, even with many players.
-    let (interval, limit) = daytime_pressure(stage_for_day(day_from_time(time)));
-    if now % interval != 0 || is_night(time) ||
+    // At most one bounded ambient attempt per interval across all players.
+    // Blood moon night pressure is disabled while a dedicated horde is active.
+    let day = day_from_time(time);
+    let night = is_night(time);
+    let blood_moon = night && moon_for_day(level.seed(host).unwrap_or(0),day) == Some(Moon::Blood);
+    let horde_active = RUNTIME.lock().unwrap().horde.active;
+    let Some((interval, limit)) = ambient_pressure(stage_for_day(day),night,blood_moon,horde_active) else { return };
+    if now % interval != 0 ||
         !matches!(level.game_rule(host,"minecraft:spawn_mobs"),Ok(Some(GameRuleValue::Bool(true)))) {
         return;
     }
@@ -118,13 +130,13 @@ pub(super) fn tick(host: &mut dyn ServerHost, players: &[PlayerRef], now: u64) {
     let Some(at) = horde::ground(host,level,center) else { return };
     if positions.iter().any(|&p| distance2(p,at) < 24.0*24.0) { return; }
     if !level.can_see_sky(host,at.map(|v|v.floor() as i32)).unwrap_or(false) { return; }
-    let day = day_from_time(time);
     let kind = match rand_u32()%10 {
         0 if day >= 41 => "zombie_apocalypse:zombie_004",
         1 if day >= 21 => "zombie_apocalypse:zombie_003",
-        2 => "zombie_apocalypse:zombie_001",
-        3 => "zombie_apocalypse:zombie_002",
-        _ => "minecraft:zombie",
+        2 | 3 | 4 => "zombie_apocalypse:zombie_001",
+        5 | 6 => "zombie_apocalypse:zombie_002",
+        9 => "minecraft:zombie",
+        _ => "zombie_apocalypse:zombie_worms",
     };
     let _ = host.summon("minecraft:overworld",kind,at,Compound::new());
 }
@@ -134,14 +146,22 @@ mod tests {
     use super::*;
     #[test]
     fn daytime_pressure_increases_without_exceeding_budget() {
-        assert_eq!(daytime_pressure(1),(100,12));
-        assert_eq!(daytime_pressure(5),(60,26));
-        assert_eq!(daytime_pressure(10),(40,32));
+        assert_eq!(daytime_pressure(1),(70,18));
+        assert_eq!(daytime_pressure(5),(40,34));
+        assert_eq!(daytime_pressure(10),(30,40));
         for n in 2..=10 {
             let (last_interval,last_limit)=daytime_pressure(n-1);
             let (interval,limit)=daytime_pressure(n);
-            assert!(interval <= last_interval && limit >= last_limit && limit <= 32);
+            assert!(interval <= last_interval && limit >= last_limit && limit <= 40);
         }
+    }
+    #[test]
+    fn blood_moon_pressure_is_bounded_and_does_not_stack_with_hordes() {
+        assert_eq!(ambient_pressure(1,false,false,false), Some((70,18)));
+        assert_eq!(ambient_pressure(1,true,false,false), None);
+        assert_eq!(ambient_pressure(1,true,true,false), Some((50,24)));
+        assert_eq!(ambient_pressure(10,true,true,false), Some((30,40)));
+        assert_eq!(ambient_pressure(10,true,true,true), None);
     }
     #[test]
     fn noise_merges_and_expires() {

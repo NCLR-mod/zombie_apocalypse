@@ -109,6 +109,16 @@
       "entries": [
         {
           "type": "minecraft:item",
+          "name": "zombie_apocalypse:patrol_blade",
+          "weight": 2
+        },
+        {
+          "type": "minecraft:item",
+          "name": "minecraft:iron_sword",
+          "weight": 3
+        },
+        {
+          "type": "minecraft:item",
           "name": "minecraft:stone_pickaxe",
           "weight": 5
         },

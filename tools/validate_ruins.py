@@ -57,7 +57,7 @@ def main():
             for element in pool['elements']:
                 assert element['weight']>0
                 templates.add(resource(element['element']['location'],'structure','.nbt'))
-    assert len(templates)==3
+    assert len(templates)==4
     overall=0
     for p in sorted(templates):
         f=BytesIO(gzip.decompress(p.read_bytes()))
@@ -82,7 +82,7 @@ def main():
         assert chests>=6 and not t['entities']
         overall+=chests
         print(p.stem, size, len(occupied),'valid blocks,',chests,'loot containers')
-    assert overall==30 and len(loot_tables)==4
+    assert overall==36 and len(loot_tables)==4
     for p in loot_tables:
         loot=load(p)
         assert loot['type']=='minecraft:chest' and loot['pools']

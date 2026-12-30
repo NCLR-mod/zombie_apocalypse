@@ -65,13 +65,14 @@ impl Horde {
         self.ticks = self.ticks.saturating_sub(1);
         self.resume_grace = self.resume_grace.saturating_sub(1);
         // Missed spawn positions do not count as kills. Allow loaded mobs time to rejoin.
-        if self.ticks == 0 || (self.resume_grace == 0 && self.remaining == 0 && self.ids.is_empty()) {
+        let expired = self.ticks == 0;
+        if expired || (self.resume_grace == 0 && self.remaining == 0 && self.ids.is_empty()) {
             self.active = false;
             self.ticks = 0;
             self.remaining = 0;
             self.ids.clear();
             self.dirty = true;
-            return Some(Notice::HordeRetreat);
+            return Some(if expired { Notice::HordeExpired } else { Notice::HordeRetreat });
         }
         if self.ticks % 100 == 0 { self.dirty = true; }
         (self.ticks % 200 == 0).then_some(Notice::HordeStatus(self.remaining + self.ids.len()))
@@ -215,7 +216,7 @@ mod tests {
         assert!(saved.advance(45).is_none());
         assert_eq!(saved.ticks,5999);
         saved.ticks = 1;
-        assert!(matches!(saved.advance(45),Some(Notice::HordeRetreat)));
+        assert!(matches!(saved.advance(45),Some(Notice::HordeExpired)));
         assert!(Horde::decode(saved.encode().as_bytes()).unwrap().advance(45).is_none());
     }
     #[test]
