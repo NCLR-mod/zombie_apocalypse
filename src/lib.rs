@@ -1,12 +1,11 @@
-//! 惊变一百天 —— 按 Zombie Apocalypses 1.3.11 规则还原：阶段进化、血月、尸潮、感染、医疗物品与自定义丧尸。
+//! 惊变一百天 —— 原创人形感染者与百日生存：阶段进化、血月、尸潮、感染和医疗。
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 
 use horizon_core::nbt::Compound;
-use mod_api::{ModelPart, HostTransaction};
-#[allow(unused_variables, unused_imports)]
+use mod_api::HostTransaction;
 mod render_models;
 mod horde;
 mod awareness;
@@ -15,7 +14,7 @@ use horde::Horde;
 #[cfg(test)]
 mod tests;
 use mod_api::{
-    ActiveEffect, BlockEntityDrawContext, BuildCreativeModeTabContentsEvent, EntitySizeEvent, BlockEntityPart, BlockEntityTickEvent, BlockEntityTickReply, BlockEntityTicksEvent, BlockPart,
+    ActiveEffect, BlockEntityDrawContext, BuildCreativeModeTabContentsEvent, BlockEntityPart, BlockEntityTickEvent, BlockEntityTickReply, BlockEntityTicksEvent, BlockPart,
     BlockShapeKind, BlockUpdateFlags, ClientHost, ClipBlock, ClipFluid, Command, CommandArgumentValue,
     CommandSource, ComponentId, EntityRef, EntityRenderer, EntityRenderState, EntityTickPostEvent,
     EquipmentSlot, FinalizeSpawnEvent, Flow, GameRuleValue, GuiRenderPostEvent, Hand, Host, HostBlockStates,
@@ -100,7 +99,6 @@ struct Runtime {
     jump_cd: HashMap<u32, u64>,
     infection_hits: HashMap<u128, u32>,
     infection_warned: HashSet<u128>,
-    zombie_worms_boost: HashSet<u32>,
     pending_clones: Vec<(String, [f64; 3], SpawnReason)>,
     seen_projectiles: HashSet<u32>,
     stimuli: HashMap<u128, awareness::Stimulus>,
@@ -109,17 +107,9 @@ struct Runtime {
     pending_infect: HashSet<u128>,
     infected: HashSet<u128>,
     creeper_adjusted: HashSet<u32>,
-    worms: HashMap<u32, WormState>,
     langs: HashMap<u128, String>,
     pending_swings: Vec<u32>,
     outbreaks: std::collections::VecDeque<Outbreak>,
-}
-
-#[derive(Clone, Copy, Default)]
-struct WormState {
-    emerged: bool,
-    timer: i32,
-    pounce_cd: u64,
 }
 
 impl Runtime {
@@ -158,7 +148,6 @@ impl Runtime {
             jump_cd: HashMap::new(),
             infection_hits: HashMap::new(),
             infection_warned: HashSet::new(),
-            zombie_worms_boost: HashSet::new(),
             pending_clones: Vec::new(),
             seen_projectiles: HashSet::new(),
             stimuli: HashMap::new(),
@@ -167,7 +156,6 @@ impl Runtime {
             pending_infect: HashSet::new(),
             infected: HashSet::new(),
             creeper_adjusted: HashSet::new(),
-            worms: HashMap::new(),
             langs: HashMap::new(),
             pending_swings: Vec::new(),
             outbreaks: Default::default(),
@@ -209,6 +197,7 @@ fn is_zombie_kind(kind: &str) -> bool {
             | "minecraft:husk"
             | "minecraft:drowned"
             | "minecraft:zombie_villager"
+            | "zombie_apocalypse:zombie_worms"
             | "zombie_apocalypse:zombie_001"
             | "zombie_apocalypse:zombie_002"
             | "zombie_apocalypse:zombie_003"
@@ -265,7 +254,7 @@ fn stage_for_day(day: i64) -> i32 {
 fn stage_name(stage: i32) -> &'static str {
     match stage {
         1 => "初期感染者",
-        2 => "发光尸群",
+        2 => "追踪尸群",
         3 => "迅捷尸群",
         4 => "拆墙者",
         5 => "强化血肉",
@@ -280,7 +269,7 @@ fn stage_name(stage: i32) -> &'static str {
 fn stage_desc(stage: i32) -> &'static str {
     match stage {
         1 => "丧尸还很普通",
-        2 => "丧尸开始发光",
+        2 => "丧尸追踪范围扩大",
         3 => "丧尸移动速度提升",
         4 => "丧尸会慢慢拆毁方块",
         5 => "丧尸最大生命提升 10",
@@ -341,7 +330,7 @@ fn player_lang(uuid: u128) -> String {
 fn stage_desc_en(stage: i32) -> &'static str {
     match stage {
         1 => "Zombies are still normal",
-        2 => "Zombies begin to mutate (glowing)",
+        2 => "Infected track players from farther away",
         3 => "Zombies start running faster",
         4 => "Zombies can break blocks (slow)",
         5 => "Zombies have more health",
@@ -827,126 +816,22 @@ impl ItemPart for VialPart {
 // ─────────────────────────── 自定义实体渲染器 ───────────────────────────
 
 #[derive(Clone, Copy)]
-enum CustomMob {
-    Worms,
-    Zombie001,
-    Zombie002,
-    Zombie003,
-    Zombie004,
-}
-
-struct MobAssets {
-    root: ModelPart,
-    anims: Vec<(String, mod_api::KeyframeAnimation)>,
-}
-
-impl MobAssets {
-    fn new(mesh: mod_api::MeshDefinition, defs: &'static [render_models::AnimDef]) -> Self {
-        let root = mod_api::LayerDefinition::create(mesh, 64, 64).bake_root();
-        let anims = defs
-            .iter()
-            .map(|d| {
-                let mut bones: Vec<(String, Vec<mod_api::AnimationChannel>)> = Vec::new();
-                for ch in d.channels {
-                    let target = match ch.target {
-                        render_models::AnimTarget::POS => mod_api::AnimationTarget::Position,
-                        render_models::AnimTarget::ROT => mod_api::AnimationTarget::Rotation,
-                        render_models::AnimTarget::SCALE => mod_api::AnimationTarget::Scale,
-                    };
-                    let keyframes = ch
-                        .keys
-                        .iter()
-                        .map(|k| mod_api::Keyframe {
-                            time: k[0],
-                            pre: [k[1], k[2], k[3]],
-                            post: [k[1], k[2], k[3]],
-                            interpolation: mod_api::Interpolation::Linear,
-                        })
-                        .collect::<Vec<_>>();
-                    let channel = mod_api::AnimationChannel { target, keyframes };
-                    if let Some((_, list)) = bones.iter_mut().find(|(b, _)| b == ch.bone) {
-                        list.push(channel);
-                    } else {
-                        bones.push((ch.bone.to_string(), vec![channel]));
-                    }
-                }
-                let holder = mod_api::AnimationHolder {
-                    id: Identifier::parse(&format!("zombie_apocalypse:{}", d.name.to_lowercase())).expect("anim id"),
-                    length: d.length,
-                    looping: d.looping,
-                    bones,
-                    types: Vec::new(),
-                };
-                let baked = holder.bake(&root).expect("bake animation");
-                (d.name.to_string(), baked)
-            })
-            .collect();
-        Self { root, anims }
-    }
-
-    fn anim(&self, name: &str) -> Option<&mod_api::KeyframeAnimation> {
-        self.anims.iter().find(|(n, _)| n == name).map(|(_, a)| a)
-    }
-}
-
-static ASSETS_001: LazyLock<MobAssets> =
-    LazyLock::new(|| MobAssets::new(render_models::model_zombie001(), render_models::ANIMS_ZOMBIE001));
-static ASSETS_002: LazyLock<MobAssets> =
-    LazyLock::new(|| MobAssets::new(render_models::model_zombie002(), render_models::ANIMS_ZOMBIE002));
-static ASSETS_003: LazyLock<MobAssets> =
-    LazyLock::new(|| MobAssets::new(render_models::model_zombie003(), render_models::ANIMS_ZOMBIE003));
-static ASSETS_004: LazyLock<MobAssets> =
-    LazyLock::new(|| MobAssets::new(render_models::model_zombie004(), render_models::ANIMS_ZOMBIE004));
-static ASSETS_WORMS: LazyLock<MobAssets> =
-    LazyLock::new(|| MobAssets::new(render_models::model_worms(), render_models::ANIMS_WORMS));
-
-/// 客户端记录每只蠕虫的上次可见 age 与钻出动画起点 age：隐藏期间引擎不调用渲染，重新出现即视为钻出。
-static WORM_CLIENT: LazyLock<Mutex<HashMap<u32, (f32, f32)>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
-
-fn worm_emerge_start(id: u32, age: f32) -> f32 {
-    let Ok(mut map) = WORM_CLIENT.lock() else { return age; };
-    if map.len() > 256 {
-        map.retain(|_, (last, _)| (age - *last).abs() < 2.0);
-    }
-    if let Some((last, start)) = map.get_mut(&id) {
-        if *last <= age && age - *last <= 1.5 {
-            *last = age;
-            return *start;
-        }
-        *last = age;
-        *start = age;
-        return age;
-    }
-    map.insert(id, (age, age));
-    age
-}
+enum CustomMob { Civilian, Worker, Runner, Security, Heavy }
 
 struct CustomMobRenderer(CustomMob);
-
 impl CustomMobRenderer {
-    fn tex(&self) -> &'static str {
-        match self.0 {
-            CustomMob::Worms => "zombie_apocalypse:entity/zombie_worms",
-            CustomMob::Zombie001 => "zombie_apocalypse:entity/zombie001",
-            CustomMob::Zombie002 => "zombie_apocalypse:entity/zombie002",
-            CustomMob::Zombie003 => "zombie_apocalypse:entity/zombie003",
-            CustomMob::Zombie004 => "zombie_apocalypse:entity/zombie004",
-        }
+    // Color variation is stable for an entity's network ID throughout a session.
+    fn tex(&self, id: u32) -> &'static str {
+        let choices = match self.0 {
+            CustomMob::Civilian => ["zombie_apocalypse:entity/zombie_worms", "zombie_apocalypse:entity/zombie_worms_1", "zombie_apocalypse:entity/zombie_worms_2"],
+            CustomMob::Worker => ["zombie_apocalypse:entity/zombie001", "zombie_apocalypse:entity/zombie001_1", "zombie_apocalypse:entity/zombie001_2"],
+            CustomMob::Runner => ["zombie_apocalypse:entity/zombie002", "zombie_apocalypse:entity/zombie002_1", "zombie_apocalypse:entity/zombie002_2"],
+            CustomMob::Security => ["zombie_apocalypse:entity/zombie003", "zombie_apocalypse:entity/zombie003_1", "zombie_apocalypse:entity/zombie003_2"],
+            CustomMob::Heavy => ["zombie_apocalypse:entity/zombie004", "zombie_apocalypse:entity/zombie004_1", "zombie_apocalypse:entity/zombie004_2"],
+        };
+        choices[(id.wrapping_mul(2654435761) >> 16) as usize % choices.len()]
     }
 
-    fn assets(&self) -> &'static MobAssets {
-        match self.0 {
-            CustomMob::Worms => &ASSETS_WORMS,
-            CustomMob::Zombie001 => &ASSETS_001,
-            CustomMob::Zombie002 => &ASSETS_002,
-            CustomMob::Zombie003 => &ASSETS_003,
-            CustomMob::Zombie004 => &ASSETS_004,
-        }
-    }
-}
-
-impl CustomMobRenderer {
-    /// 服务端在丧尸近战命中时下发 swing 负载；这里把它换成该实体的攻击动画起点 age。
     fn attack_elapsed(&self, entity_id: u32, age: f32) -> Option<f32> {
         let mut starts = CLIENT_ATTACKS.lock().unwrap();
         if starts.len() > 256 {
@@ -954,118 +839,61 @@ impl CustomMobRenderer {
         }
         let mut start = starts.get(&entity_id).copied();
         let mut swings = CLIENT_SWINGS.lock().unwrap();
-        if swings.len() > 512 {
-            swings.clear();
-        }
+        if swings.len() > 512 { swings.clear(); }
         if swings.remove(&entity_id) {
             starts.insert(entity_id, age);
             start = Some(age);
         }
         match start {
             Some(s) if age >= s && age - s < self.attack_seconds() * 20.0 => Some(age - s),
-            Some(_) => {
-                starts.remove(&entity_id);
-                None
-            }
+            Some(_) => { starts.remove(&entity_id); None }
             None => None,
         }
     }
 
-    /// 参考本模组各 ATTACK 关键帧动画的时长（秒），对应 render_models 中的 AnimDef.length。
     fn attack_seconds(&self) -> f32 {
         match self.0 {
-            CustomMob::Zombie001 => 0.4583,
-            CustomMob::Zombie002 => 0.7083,
-            CustomMob::Zombie003 => 0.3378,
-            CustomMob::Zombie004 => 0.3378,
-            CustomMob::Worms => 0.5,
+            CustomMob::Worker => 0.4583,
+            CustomMob::Runner => 0.45,
+            CustomMob::Security | CustomMob::Heavy => 0.4,
+            CustomMob::Civilian => 0.5,
         }
     }
 }
 
 impl EntityRenderer for CustomMobRenderer {
-    fn submit(
-        &self,
-        entity: &EntityRenderState,
-        draw: &mut dyn BlockEntityDrawContext,
-    ) -> Result<(), String> {
-        draw.rotate_about([0.0, 1.0, 0.0], -entity.yaw, [0.0, 0.0, 0.0]);
+    fn submit(&self, entity: &EntityRenderState, draw: &mut dyn BlockEntityDrawContext) -> Result<(), String> {
         let living = entity.living.as_ref();
-        if let Some(l) = living {
-            if l.death_time > 0.0 {
-                // 原版 LivingEntityRenderer.setupRotations 的倒地：绕 Z 轴在 20 tick 内翻倒
-                let t = (l.death_time / 20.0).clamp(0.0, 1.0);
-                draw.rotate_about([0.0, 0.0, 1.0], 90.0 * t, [0.0, 0.15, 0.0]);
-            }
-        }
-        let assets = self.assets();
-        let mut root = assets.root.clone();
-        let age = entity.age;
-        let dead = living.map(|l| l.death_time > 0.0).unwrap_or(false);
-        let attack = if dead { None } else { self.attack_elapsed(entity.id, age) };
-        let apply_attack = |root: &mut ModelPart, attack: Option<f32>| {
-            if let (Some(elapsed), Some(anim)) = (attack, assets.anim("ATTACK")) {
-                let mut state = mod_api::AnimationState::new();
-                state.start((age - elapsed).round() as i32);
-                anim.apply(root, &state, age);
-            }
+        let dead = living.is_some_and(|l| l.death_time > 0.0);
+        let attack = if dead { None } else {
+            self.attack_elapsed(entity.id, entity.age).map(|ticks| ticks / (self.attack_seconds()*20.0))
         };
-        if matches!(self.0, CustomMob::Worms) {
-            // 参考蠕虫顺序：CRAWL_UP → WALK → ATTACK → STILL；隐藏时不渲染。
-            let start = worm_emerge_start(entity.id, age);
-            if let Some(crawl) = assets.anim("CRAWL_UP") {
-                let mut state = mod_api::AnimationState::new();
-                state.start(start.round() as i32);
-                crawl.apply(&mut root, &state, age);
-            }
-            if let Some(l) = living {
-                if l.walk_animation_speed > 0.001 && l.death_time <= 0.0 {
-                    if let Some(walk) = assets.anim("WALK") {
-                        walk.apply_walk(&mut root, l.walk_animation_pos, l.walk_animation_speed, 2.0, 2.5);
-                    }
-                }
-            }
-            apply_attack(&mut root, attack);
-            if let Some(still) = assets.anim("STILL") {
-                let mut state = mod_api::AnimationState::new();
-                state.start(0);
-                still.apply(&mut root, &state, age);
-            }
-        } else {
-            // 参考人形顺序（重置姿势后）：WALK → STILL → ATTACK → DEATH。
-            if let Some(l) = living {
-                if l.walk_animation_speed > 0.001 && l.death_time <= 0.0 {
-                    if let Some(walk) = assets.anim("WALK") {
-                        walk.apply_walk(&mut root, l.walk_animation_pos, l.walk_animation_speed, 2.0, 2.5);
-                    }
-                }
-            }
-            if let Some(still) = assets.anim("STILL") {
-                let mut state = mod_api::AnimationState::new();
-                state.start(0);
-                still.apply(&mut root, &state, age);
-            }
-            apply_attack(&mut root, attack);
-            if dead {
-                if let Some(l) = living {
-                    if let Some(death) = assets.anim("DEATH") {
-                        let mut state = mod_api::AnimationState::new();
-                        state.start((age - l.death_time).round() as i32);
-                        death.apply(&mut root, &state, age);
-                    }
-                }
-            }
-        }
+        let mut root = render_models::root();
+        render_models::pose(&mut root, render_models::Gait {
+            age: entity.age,
+            stride: living.map_or(0., |l| l.walk_animation_pos),
+            speed: living.map_or(0., |l| l.walk_animation_speed),
+            head_yaw: living.map_or(0., |l| l.y_rot),
+            head_pitch: living.map_or(entity.pitch, |l| l.x_rot),
+            strike: attack,
+            dead,
+            runner: matches!(self.0, CustomMob::Runner | CustomMob::Security | CustomMob::Heavy),
+        });
         draw.push();
-        // 等价 LivingEntityRenderer：翻转到模型坐标并落到脚底
-        draw.scale([1.0, -1.0, -1.0]);
-        draw.translate([0.0, -1.501, 0.0]);
-        if !draw.model_part(&root, self.tex(), 0xFFFF_FFFF) {
-            draw.pop();
-            return Err(format!("missing model texture {}", self.tex()));
+        draw.rotate_about([0.,1.,0.], -living.map_or(entity.yaw, |l| l.body_rot), [0.,0.,0.]);
+        if let Some(l) = living {
+            if dead {
+                draw.rotate_about([0.,0.,1.], 90.*(l.death_time/20.).clamp(0.,1.), [0.,0.15,0.]);
+            }
         }
+        let scale = living.map_or(1., |l| l.scale * l.age_scale).clamp(0.0625,16.) * 0.975;
+        draw.scale([scale,-scale,-scale]);
+        draw.translate([0.,-1.5,0.]);
+        let texture = self.tex(entity.id);
+        let tint = if living.is_some_and(|l| l.has_red_overlay) { 0xFFFF_B0B0 } else { 0xFFFF_FFFF };
+        let ok = draw.model_part(&root,texture,tint);
         draw.pop();
-        Ok(())
+        if ok { Ok(()) } else { Err(format!("missing infected model texture {texture}")) }
     }
 }
 
@@ -1408,40 +1236,24 @@ impl Hooks for ZombieApocalypse {
     ) {
         event.renderers.register(
             "zombie_apocalypse:zombie_worms".to_owned(),
-            Arc::new(CustomMobRenderer(CustomMob::Worms)),
+            Arc::new(CustomMobRenderer(CustomMob::Civilian)),
         );
         event.renderers.register(
             "zombie_apocalypse:zombie_001".to_owned(),
-            Arc::new(CustomMobRenderer(CustomMob::Zombie001)),
+            Arc::new(CustomMobRenderer(CustomMob::Worker)),
         );
         event.renderers.register(
             "zombie_apocalypse:zombie_002".to_owned(),
-            Arc::new(CustomMobRenderer(CustomMob::Zombie002)),
+            Arc::new(CustomMobRenderer(CustomMob::Runner)),
         );
         event.renderers.register(
             "zombie_apocalypse:zombie_003".to_owned(),
-            Arc::new(CustomMobRenderer(CustomMob::Zombie003)),
+            Arc::new(CustomMobRenderer(CustomMob::Security)),
         );
         event.renderers.register(
             "zombie_apocalypse:zombie_004".to_owned(),
-            Arc::new(CustomMobRenderer(CustomMob::Zombie004)),
+            Arc::new(CustomMobRenderer(CustomMob::Heavy)),
         );
-    }
-
-    fn entity_size(&self, host: &dyn Host, event: &mut EntitySizeEvent<'_>) {
-        let Some(key) = event.entity.kind(host) else { return };
-        let kind = key.id(host);
-        let (w, h, eye) = match kind.as_str() {
-            "zombie_apocalypse:zombie_001"
-            | "zombie_apocalypse:zombie_002"
-            | "zombie_apocalypse:zombie_003"
-            | "zombie_apocalypse:zombie_004" => (0.8_f32, 2.0_f32, 1.7_f32),
-            "zombie_apocalypse:zombie_worms" => (0.6_f32, 0.5_f32, 0.425_f32),
-            _ => return,
-        };
-        event.size[0] = w;
-        event.size[1] = h;
-        event.size[2] = eye;
     }
 
     fn build_creative_mode_tab_contents(
@@ -1590,7 +1402,7 @@ impl Hooks for ZombieApocalypse {
     fn living_experience_drop(&self, _host: &mut dyn ServerHost, event: &mut LivingExperienceDropEvent<'_>) -> Flow {
         match event.kind {
             "zombie_apocalypse:zombie_002" => event.amount = 1,
-            "zombie_apocalypse:zombie_worms" => event.amount = 2,
+            "zombie_apocalypse:zombie_worms" => event.amount = 5,
             _ => {}
         }
         Flow::Continue
@@ -1621,9 +1433,9 @@ impl Hooks for ZombieApocalypse {
         };
         match short_kind(event.kind) {
             "zombie_worms" => {
-                // 参考：实体战利品表 1~2（抢夺 +0~1）+ dropCustomDeathLoot 额外 1~2。
                 let looting = looting_level(host, event.source.causing);
-                push("zombie_apocalypse:blood_clot", rand_range(1, 2) + rand_range(1, 2) + looting);
+                push("minecraft:rotten_flesh", rand_range(1, 2) + looting);
+                push("zombie_apocalypse:blood_clot", 1);
             }
             "zombie_001" => {
                 push("minecraft:bone", rand_range(1, 3));
@@ -1812,8 +1624,6 @@ impl Hooks for ZombieApocalypse {
         rt.jump_cd.remove(&id);
         rt.place_cd.remove(&id);
         rt.creeper_adjusted.remove(&id);
-        rt.zombie_worms_boost.remove(&id);
-        rt.worms.remove(&id);
         rt.horde.ids.remove(&id);
         if let Some(uuid) = rt.player_entities.remove(&id) { rt.clear_infection(uuid); rt.stimuli.remove(&uuid); }
     }
@@ -1828,14 +1638,12 @@ impl Hooks for ZombieApocalypse {
         *HUD.lock().unwrap() = Some(HudState::inactive());
         CLIENT_SWINGS.lock().unwrap().clear();
         CLIENT_ATTACKS.lock().unwrap().clear();
-        WORM_CLIENT.lock().unwrap().clear();
     }
 
     fn client_level_unload(&self, _host: &mut dyn ClientHost, _event: &mut mod_api::ClientLevelUnloadEvent<'_>) {
         *HUD.lock().unwrap() = Some(HudState::inactive());
         CLIENT_SWINGS.lock().unwrap().clear();
         CLIENT_ATTACKS.lock().unwrap().clear();
-        WORM_CLIENT.lock().unwrap().clear();
     }
 
     fn render_fog(&self, host: &dyn ClientHost, event: &mut mod_api::RenderFogEvent<'_>) {
@@ -1930,25 +1738,19 @@ fn update_zombie_attrs(
     let hp_bonus = old.as_ref().map(|c| c.hp_bonus).unwrap_or_else(|| {
         if entity.tags(host).is_some_and(|tags| tags.iter().any(|t| t == "za_outbreak_boost")) { 20.0 } else { 0.0 }
     });
-    if kind == "zombie_apocalypse:zombie_worms" {
-        let boosted = hp_bonus > 0.0 || RUNTIME.lock().unwrap().zombie_worms_boost.contains(&eid);
-        let hp = if boosted { 15.0 } else { 6.0 };
-        living.set_attribute_base(host, "minecraft:max_health", hp);
-        living.set_attribute_base(host, "minecraft:attack_damage", 3.0);
-        living.set_attribute_base(host, "minecraft:movement_speed", 0.23);
-        if old.is_none() {
-            living.set_attribute_base(host, "minecraft:follow_range", 16.0);
+    let (hp, dmg, spd) = zombie_stats(kind, stage, moon_night, moon);
+    let max_hp = hp + hp_bonus as f64;
+    living.set_attribute_base(host, "minecraft:max_health", max_hp);
+    living.set_attribute_base(host, "minecraft:attack_damage", dmg);
+    living.set_attribute_base(host, "minecraft:movement_speed", spd);
+    living.set_attribute_base(host, "minecraft:follow_range", if stage >= 7 {40.0} else if stage >= 2 {38.0} else {36.0});
+    let _ = living.set_health(host, scaled_health(current,previous,max_hp as f32));
+    // Migrate saved invisible burrowers and permanent mod-generated glow. Respect potion effects.
+    if old.is_none() {
+        if kind == "zombie_apocalypse:zombie_worms" && !has_effect(host,living,"minecraft:invisibility") {
+            let _ = entity.set_invisible(host,false);
         }
-        let _ = living.set_health(host, scaled_health(current,previous,hp as f32));
-    } else {
-        let (hp, dmg, spd) = zombie_stats(kind, stage, moon_night, moon);
-        let max_hp = hp + hp_bonus as f64;
-        living.set_attribute_base(host, "minecraft:max_health", max_hp);
-        living.set_attribute_base(host, "minecraft:attack_damage", dmg);
-        living.set_attribute_base(host, "minecraft:movement_speed", spd);
-        living.set_attribute_base(host, "minecraft:follow_range", if stage >= 7 { 40.0 } else { 36.0 });
-        let _ = living.set_health(host, scaled_health(current,previous,max_hp as f32));
-        entity.set_glowing(host,stage >= 2);
+        if !has_effect(host,living,"minecraft:glowing") { let _ = entity.set_glowing(host,false); }
     }
     RUNTIME.lock().unwrap().zombies.insert(eid, ZombieCache { stage, moon: moon_code, hp_bonus });
 }
@@ -2072,17 +1874,8 @@ impl ZombieApocalypse {
                 }
                 if rand_u32() % 3 == 0 {
                     let at = [pos[0] + (rand_f64() * 2.0 - 1.0), pos[1], pos[2] + (rand_f64() * 2.0 - 1.0)];
-                    if let Some(id) = host.summon(&dim, "zombie_apocalypse:zombie_worms", at, Compound::new()) {
-                        if stage >= 5 {
-                            RUNTIME.lock().unwrap().zombie_worms_boost.insert(id);
-                            if let Some(e) = host.entity(id) {
-                                if let Some(l) = host.living(e) {
-                                    l.set_attribute_base(host, "minecraft:max_health", 15.0);
-                                    let _ = l.set_health(host, 15.0);
-                                }
-                            }
-                        }
-                    }
+                    // Extra ordinary infected instead of hidden worms.
+                    let _ = host.summon(&dim, "zombie_apocalypse:zombie_worms", at, Compound::new());
                 }
             }
         }
@@ -2159,8 +1952,7 @@ impl ZombieApocalypse {
                     continue;
                 }
                 let Some(kind) = entity_kind(host, e) else { continue };
-                let worm = kind == "zombie_apocalypse:zombie_worms";
-                if !worm && !is_zombie_kind(&kind) {
+                if !is_zombie_kind(&kind) {
                     continue;
                 }
                 let Some(pos) = e.position(host) else { continue };
@@ -2171,10 +1963,6 @@ impl ZombieApocalypse {
                     if d2 <= 16.0 * 16.0 && nearest.as_ref().is_none_or(|n| d2 < n.0) {
                         nearest = Some((d2, op, other));
                     }
-                }
-                if worm {
-                    self.update_worm(host,e,pos,nearest,now);
-                    continue;
                 }
                 let Some((_d2, ppos, target_player)) = nearest else {
                     RUNTIME.lock().unwrap().break_prog.remove(&e.id());
@@ -2206,62 +1994,6 @@ impl ZombieApocalypse {
                 }
             }
         }
-    }
-
-    fn update_worm(&self, host: &mut dyn ServerHost, e: EntityRef, pos: [f64; 3], nearest: Option<(f64, [f64; 3], PlayerRef)>, now: u64) {
-        let mut st = RUNTIME.lock().unwrap().worms.get(&e.id()).copied().unwrap_or_default();
-        if let Some((d2, ppos, player)) = nearest {
-            if let (Some(mob), Some(pl)) = (host.mob(e), host.living(player.entity())) {
-                let _ = mob.set_target(host, Some(pl));
-            }
-            if !st.emerged {
-                if st.timer <= 0 {
-                    st.emerged = true;
-                    let _ = e.set_invisible(host, false);
-                    let _ = e.play_sound(host, "minecraft:entity.silverfish.ambient", 1.0, 1.0);
-                } else {
-                    st.timer = st.timer.saturating_sub(5);
-                }
-                RUNTIME.lock().unwrap().worms.insert(e.id(),st);
-                return;
-            }
-            // 只在玩家背对时从 2 格内扑跳
-            if d2 < 4.0 && now >= st.pounce_cd {
-                let facing_away = player
-                    .entity()
-                    .rotation(host)
-                    .map(|r| {
-                        let yaw = (r[0] as f64).to_radians();
-                        let pitch = (r[1] as f64).to_radians();
-                        let look = [-yaw.sin() * pitch.cos(), -pitch.sin(), yaw.cos() * pitch.cos()];
-                        let dx = pos[0] - ppos[0];
-                        let dy = (pos[1] + 0.25) - (ppos[1] + 1.62);
-                        let dz = pos[2] - ppos[2];
-                        let len = (dx * dx + dy * dy + dz * dz).sqrt().max(1.0e-6);
-                        look[0] * dx / len + look[1] * dy / len + look[2] * dz / len
-                    })
-                    .unwrap_or(1.0);
-                if facing_away < 0.0 {
-                    let dx = ppos[0] - pos[0];
-                    let dz = ppos[2] - pos[2];
-                    let len = (dx * dx + dz * dz).sqrt().max(1.0e-6);
-                    st.pounce_cd = now.saturating_add(10);
-                    let _ = e.set_velocity(host, [dx / len * 0.4, 0.2, dz / len * 0.4]);
-                }
-            }
-        } else {
-            if let Some(mob) = host.mob(e) {
-                let _ = mob.set_target(host, None);
-            }
-            if st.emerged {
-                st.emerged = false;
-                st.timer = 20;
-                let _ = e.set_invisible(host, true);
-            } else if st.timer > 0 {
-                st.timer = st.timer.saturating_sub(5);
-            }
-        }
-        RUNTIME.lock().unwrap().worms.insert(e.id(),st);
     }
 
     fn facing_step(entity: EntityRef, host: &dyn Host) -> (i32, i32) {

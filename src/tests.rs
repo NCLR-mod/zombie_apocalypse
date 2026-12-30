@@ -36,7 +36,7 @@ fn fifth_hit_queues_exactly_one_infection_and_cure_resets_hits() {
 
 #[test]
 fn animation_duration_uses_ticks() {
-    let r = CustomMobRenderer(CustomMob::Zombie001);
+    let r = CustomMobRenderer(CustomMob::Worker);
     CLIENT_SWINGS.lock().unwrap().insert(101);
     assert_eq!(r.attack_elapsed(101,50.0),Some(0.0));
     assert_eq!(r.attack_elapsed(101,58.0),Some(8.0));
@@ -44,14 +44,39 @@ fn animation_duration_uses_ticks() {
 }
 
 #[test]
-fn models_bake_all_required_animations() {
-    let mut count = 0;
-    for m in [CustomMob::Zombie001, CustomMob::Zombie002, CustomMob::Zombie003, CustomMob::Zombie004, CustomMob::Worms] {
-        let assets = CustomMobRenderer(m).assets();
-        for name in ["WALK","STILL","ATTACK"] { assert!(assets.anim(name).is_some()); }
-        count += assets.anims.len();
+fn infected_mesh_has_six_human_parts_and_complete_uvs() {
+    let root = render_models::root();
+    assert_eq!(root.children().count(),6);
+    for name in render_models::PARTS {
+        let part = root.get_child(name).expect("human part");
+        assert_eq!(part.polygons.len(),6, "{name}");
+        assert!(part.polygons.iter().flat_map(|p| &p.vertices)
+            .all(|v| (0.0..=1.0).contains(&v.u) && (0.0..=1.0).contains(&v.v)));
     }
-    assert_eq!(count,18);
+    assert!(is_zombie_kind("zombie_apocalypse:zombie_worms"));
+    assert_eq!(zombie_stats("zombie_apocalypse:zombie_worms",1,false,None),(20.,3.,0.23));
+}
+#[test]
+fn infected_gait_walks_and_reaches_then_death_stops() {
+    let mut model=render_models::root();
+    let gait=render_models::Gait { speed: 1., stride:0., head_yaw:20., ..Default::default() };
+    render_models::pose(&mut model,gait);
+    assert!(model.get_child("right_leg").unwrap().x_rot>0.5);
+    assert!(model.get_child("left_leg").unwrap().x_rot< -0.5);
+    let arm=model.get_child("right_arm").unwrap().x_rot;
+    render_models::pose(&mut model, render_models::Gait{strike:Some(0.5),..gait});
+    assert!(model.get_child("right_arm").unwrap().x_rot<arm);
+    render_models::pose(&mut model, render_models::Gait{dead:true,..gait});
+    assert_eq!(model.get_child("right_leg").unwrap().x_rot,0.);
+}
+#[test]
+fn all_five_infected_roles_offer_three_stable_texture_choices() {
+    for m in [CustomMob::Civilian,CustomMob::Worker,CustomMob::Runner,CustomMob::Security,CustomMob::Heavy] {
+        let r=CustomMobRenderer(m);
+        let variants: HashSet<_>=(0..64).map(|id| r.tex(id)).collect();
+        assert_eq!(variants.len(),3);
+        assert_eq!(r.tex(17),r.tex(17));
+    }
 }
 
 #[test]
