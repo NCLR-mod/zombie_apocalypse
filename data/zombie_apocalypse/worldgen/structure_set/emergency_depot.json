@@ -1,0 +1,14 @@
+{
+  "structures": [
+    {
+      "structure": "zombie_apocalypse:emergency_depot",
+      "weight": 1
+    }
+  ],
+  "placement": {
+    "type": "minecraft:random_spread",
+    "spacing": 34,
+    "separation": 14,
+    "salt": 4271103
+  }
+}
