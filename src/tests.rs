@@ -75,5 +75,5 @@ fn day_and_stage_boundaries() {
 fn variants_preserve_base_stats_and_apply_stage_before_moon() {
     assert_eq!(zombie_stats("zombie_apocalypse:zombie_001",1,false,None), (30.0,4.0,0.1));
     assert_eq!(zombie_stats("zombie_apocalypse:zombie_004",1,false,None), (80.0,6.0,0.5));
-    assert_eq!(zombie_stats("zombie_apocalypse:zombie_002",5,true,Some(Moon::Blood)).0,105.0);
+    assert_eq!(zombie_stats("zombie_apocalypse:zombie_002",5,true,Some(Moon::Blood)).0,90.0);
 }

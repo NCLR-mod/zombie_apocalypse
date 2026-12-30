@@ -131,7 +131,7 @@ pub(super) fn save_current(host: &dyn ServerHost) {
     RUNTIME.lock().unwrap().horde.dirty = failed;
 }
 
-fn ground(host: &dyn ServerHost, level: LevelRef, center: [f64;3]) -> Option<[f64;3]> {
+pub(super) fn ground(host: &dyn ServerHost, level: LevelRef, center: [f64;3]) -> Option<[f64;3]> {
     let angle = rand_f64() * std::f64::consts::TAU;
     let radius = 24.0 + 20.0 * rand_f64();
     let x = (center[0] + angle.cos()*radius).floor() as i32;
@@ -154,6 +154,7 @@ fn ground(host: &dyn ServerHost, level: LevelRef, center: [f64;3]) -> Option<[f6
 pub(super) fn tick(host: &mut dyn ServerHost, players: &[PlayerRef], now: u64) {
     if now % INTERVAL != 0 && !RUNTIME.lock().unwrap().horde.active { return; }
     let Some(level) = host.level(OVERWORLD) else { return };
+    if !matches!(level.game_rule(host,"minecraft:spawn_mobs"),Ok(Some(GameRuleValue::Bool(true)))) { return; }
     let Some(day) = level.day_time(host).map(day_from_time) else { return };
     if day < 40 { return; }
     if !RUNTIME.lock().unwrap().horde.loaded { return; }

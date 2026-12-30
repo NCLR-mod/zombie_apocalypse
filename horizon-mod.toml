@@ -1,7 +1,7 @@
 id = "zombie_apocalypse"
 name = "惊变一百天"
-version = "0.2.8"
-description = "惊变一百天。丧尸随时间进化，感染可用金苹果或抗生素治愈。第 45 天起，尸潮分批来袭，进度随世界保存。"
+version = "0.2.9"
+description = "惊变一百天。丧尸随时间进化，昼夜尸群会感知噪音、受伤玩家和光源。感染可用金苹果或抗生素治愈。第 45 天起，尸潮分批来袭，进度随世界保存。"
 authors = ["NCLR community"]
 credits = "玩法参考惊变一百天整合包及 Zombie Apocalypses、ZenXArch's Zombie Apocalypse 的开源规则。"
 api = "0.2"
@@ -10,5 +10,5 @@ capabilities = ["registries"]
 wasm_memory_mib = 128
 
 [wasm]
-sha512 = "f4fca4ec0449e21d034512cbc09c10cd6a0eeb3c916dae627dc059777b3cdafea96e4fdcbcdc12f1bfa506fd86c8e276766986d470d59cd36f165fd2a3185339"
+sha512 = "725639ffc1cc5561db815603ce79a3c0bed0f8399158e93f596e9875c6a891b504c2c7715aba809cc032b8cbab73b6ea28e0d8fbe480bd0957312e05bb87a751"
 toolchain = "1.99.1 58cf8f9c35b355199727627d07ae34a4e2846d67"
