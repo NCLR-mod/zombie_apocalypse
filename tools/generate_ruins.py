@@ -277,7 +277,8 @@ def main():
     dump('tags/worldgen/biome/has_ruins.json',{'replace':False,'values':[
         'minecraft:plains','minecraft:sunflower_plains','minecraft:savanna','minecraft:desert','minecraft:meadow']})
     structure('ruined_district',28,12,4271101,[('ruined_district_a',1),('ruined_district_b',1)],10)
-    structure('roadside_outpost',20,8,4271102,[('roadside_outpost',2),('survivor_station',1)],10)
+    structure('roadside_outpost',20,8,4271102,[('roadside_outpost',1)],10)
+    structure('survivor_station',32,12,4271104,[('survivor_station',1)],8)
     structure('emergency_depot',34,14,4271103,[('emergency_depot',1)],8)
     loot('clinic',[item('zombie_apocalypse:medicine_vials',12,1,2),item('zombie_apocalypse:medicine_vials_pure_water',10,1,2),
         item('paper',6,1,3),item('glass_bottle',8,1,3),item('zombie_apocalypse:blood_clot',4,1,2)],

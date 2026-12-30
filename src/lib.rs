@@ -13,6 +13,8 @@ mod atmosphere_rules;
 mod environment;
 mod weapon_rules;
 mod weapons;
+mod survivor_rules;
+mod survivors;
 use rules::{short_kind, first_spawn_day, clone_rolls, scaled_health, horde_expired, INFECTION_HITS, INFECTION_TICKS, HORDE_TICKS, HORDE_SPAWN_BUDGET};
 use mod_api::{
     ActiveEffect, BlockEntityDrawContext, BuildCreativeModeTabContentsEvent, EntitySizeEvent, BlockEntityPart, BlockEntityTickEvent, BlockEntityTickReply, BlockEntityTicksEvent, BlockPart,
@@ -124,6 +126,9 @@ struct Runtime {
     noise_until: HashMap<u128, u64>,
     weapon_cooldowns: HashMap<u128,u64>,
     weapon_noise_until: HashMap<u128,u64>,
+    completed_camps: HashSet<[i32;2]>,
+    camp_near_until: u64,
+    supply_cooldowns: HashMap<u128,u64>,
     pending_guards: Vec<(u32,u128)>,
     infection_hits: HashMap<u128, u32>,
     infection_warned: HashSet<u128>,
@@ -169,6 +174,9 @@ impl Runtime {
             noise_until: HashMap::new(),
             weapon_cooldowns: HashMap::new(),
             weapon_noise_until: HashMap::new(),
+            completed_camps: HashSet::new(),
+            camp_near_until: 0,
+            supply_cooldowns: HashMap::new(),
             pending_guards: Vec::new(),
             infection_hits: HashMap::new(),
             infection_warned: HashSet::new(),
@@ -1663,6 +1671,10 @@ impl Hooks for ZombieApocalypse {
         Flow::Continue
     }
 
+    fn entity_interact(&self, side: HostSide<'_>, event: &mut mod_api::EntityInteractEvent<'_>) -> Option<InteractionResult> {
+        survivors::interact(side,event)
+    }
+
     fn living_incoming_damage(
         &self,
         _host: &mut dyn LevelRandomHost,
@@ -1808,6 +1820,7 @@ impl Hooks for ZombieApocalypse {
             self.tick_noise(host, &players);
         }
         combat::tick(host, &players, now);
+        if now%40==0 || now%100==0 { survivors::tick(host,&players,now); }
         if now % 20 == 0 {
             self.tick_creepers(host, &players);
             self.tick_day_and_moon(host, &players);
@@ -2169,6 +2182,7 @@ impl ZombieApocalypse {
         let mut rt=RUNTIME.lock().unwrap();
         rt.noise_until.retain(|_,t|*t>=now);
         rt.weapon_cooldowns.retain(|_,t|*t>now);
+        rt.supply_cooldowns.retain(|_,t|*t>now);
         rt.weapon_noise_until.retain(|_,t|*t>=now);
         for uuid in noisy { rt.noise_until.insert(uuid,now.saturating_add(40)); }
     }

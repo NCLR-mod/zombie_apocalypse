@@ -128,7 +128,7 @@ def main():
     templates=set()
     salts=set()
     sets=list((ROOT/'worldgen/structure_set').glob('*.json'))
-    assert len(sets)==3
+    assert len(sets)==4
     for p in sorted(sets):
         data=load(p)
         placement=data['placement']
