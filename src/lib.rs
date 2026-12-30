@@ -1,14 +1,20 @@
-//! 惊变一百天 —— 按 Zombie Apocalypses 1.3.11 规则还原：阶段进化、血月、尸潮、感染、医疗物品与自定义丧尸。
+//! 惊变一百天 —— 原创人形感染者与百日生存：阶段进化、血月、尸潮、感染和医疗。
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 
 use horizon_core::nbt::Compound;
-use mod_api::ModelPart;
+use mod_api::HostTransaction;
 mod render_models;
+mod horde;
+mod awareness;
+mod environment;
+use horde::Horde;
+#[cfg(test)]
+mod tests;
 use mod_api::{
-    ActiveEffect, BlockEntityDrawContext, BuildCreativeModeTabContentsEvent, EntitySizeEvent, BlockEntityPart, BlockEntityTickEvent, BlockEntityTickReply, BlockEntityTicksEvent, BlockPart,
+    ActiveEffect, BlockEntityDrawContext, BuildCreativeModeTabContentsEvent, BlockEntityPart, BlockEntityTickEvent, BlockEntityTickReply, BlockEntityTicksEvent, BlockPart,
     BlockShapeKind, BlockUpdateFlags, ClientHost, ClipBlock, ClipFluid, Command, CommandArgumentValue,
     CommandSource, ComponentId, EntityRef, EntityRenderer, EntityRenderState, EntityTickPostEvent,
     EquipmentSlot, FinalizeSpawnEvent, Flow, GameRuleValue, GuiRenderPostEvent, Hand, Host, HostBlockStates,
@@ -66,35 +72,6 @@ impl HudState {
     }
 }
 
-struct Horde {
-    active: bool,
-    timer: i64,
-    next_day: i64,
-    warned: bool,
-    ids: Vec<u32>,
-    target: i32,
-}
-
-impl Horde {
-    fn new() -> Self {
-        Self {
-            active: false,
-            timer: 0,
-            next_day: 45,
-            warned: false,
-            ids: Vec::new(),
-            target: 0,
-        }
-    }
-    fn info(&self) -> String {
-        if self.active {
-            format!("进行中（剩余 {} 只，约 {} 秒）", self.ids.len(), self.timer / 20)
-        } else {
-            format!("第 {} 天", self.next_day)
-        }
-    }
-}
-
 #[derive(Clone)]
 struct ZombieCache {
     stage: i32,
@@ -102,45 +79,68 @@ struct ZombieCache {
     hp_bonus: f32,
 }
 
+struct Outbreak {
+    player: u128,
+    level: String,
+    origin: [f64; 3],
+    remaining: u8,
+    attempts: u8,
+}
+
 struct Runtime {
     last_day_announce: i64,
     last_warn_night: i64,
     last_moon_apply: i64,
-    last_day_horde_warn: i64,
+    moon_cache: Option<(i64, i64, Option<Moon>)>,
     horde: Horde,
     zombies: HashMap<u32, ZombieCache>,
-    break_prog: HashMap<u32, ([i32; 3], i32)>,
+    break_prog: HashMap<u32, ([i32; 3], mod_api::BlockState, i32)>,
     place_cd: HashMap<u32, u64>,
     jump_cd: HashMap<u32, u64>,
     infection_hits: HashMap<u128, u32>,
     infection_warned: HashSet<u128>,
-    zombie_worms_boost: HashSet<u32>,
     pending_clones: Vec<(String, [f64; 3], SpawnReason)>,
     seen_projectiles: HashSet<u32>,
+    stimuli: HashMap<u128, awareness::Stimulus>,
     player_entities: HashMap<u32, u128>,
     zombie_ids: HashSet<u32>,
-    pending_infect: Vec<u128>,
+    pending_infect: HashSet<u128>,
     infected: HashSet<u128>,
     creeper_adjusted: HashSet<u32>,
-    worms: HashMap<u32, WormState>,
     langs: HashMap<u128, String>,
     pending_swings: Vec<u32>,
-}
-
-#[derive(Clone, Copy, Default)]
-struct WormState {
-    emerged: bool,
-    timer: i32,
-    pounce_cd: u64,
+    outbreaks: std::collections::VecDeque<Outbreak>,
 }
 
 impl Runtime {
+    fn record_hit(&mut self, uuid: u128) {
+        if self.infected.contains(&uuid) || self.pending_infect.contains(&uuid) {
+            self.infection_hits.insert(uuid, 0);
+            return;
+        }
+        let hits = self.infection_hits.get(&uuid).copied().unwrap_or(0) + 1;
+        if hits >= 5 {
+            self.infection_hits.insert(uuid, 0);
+            self.infection_warned.remove(&uuid);
+            self.pending_infect.insert(uuid);
+        } else {
+            self.infection_hits.insert(uuid, hits);
+        }
+    }
+
+    fn clear_infection(&mut self, uuid: u128) {
+        self.infected.remove(&uuid);
+        self.pending_infect.remove(&uuid);
+        self.infection_warned.remove(&uuid);
+        self.infection_hits.remove(&uuid);
+    }
+
     fn new() -> Self {
         Self {
             last_day_announce: 0,
             last_warn_night: 0,
             last_moon_apply: 0,
-            last_day_horde_warn: 0,
+            moon_cache: None,
             horde: Horde::new(),
             zombies: HashMap::new(),
             break_prog: HashMap::new(),
@@ -148,17 +148,17 @@ impl Runtime {
             jump_cd: HashMap::new(),
             infection_hits: HashMap::new(),
             infection_warned: HashSet::new(),
-            zombie_worms_boost: HashSet::new(),
             pending_clones: Vec::new(),
             seen_projectiles: HashSet::new(),
+            stimuli: HashMap::new(),
             player_entities: HashMap::new(),
             zombie_ids: HashSet::new(),
-            pending_infect: Vec::new(),
+            pending_infect: HashSet::new(),
             infected: HashSet::new(),
             creeper_adjusted: HashSet::new(),
-            worms: HashMap::new(),
             langs: HashMap::new(),
             pending_swings: Vec::new(),
+            outbreaks: Default::default(),
         }
     }
 }
@@ -187,7 +187,7 @@ fn rand_f64() -> f64 {
 }
 
 fn short_kind(kind: &str) -> &str {
-    kind.strip_prefix("minecraft:").unwrap_or(kind)
+    kind.strip_prefix("minecraft:").or_else(|| kind.strip_prefix("zombie_apocalypse:")).unwrap_or(kind)
 }
 
 fn is_zombie_kind(kind: &str) -> bool {
@@ -197,25 +197,11 @@ fn is_zombie_kind(kind: &str) -> bool {
             | "minecraft:husk"
             | "minecraft:drowned"
             | "minecraft:zombie_villager"
-            | "zombie_apocalypse:zombie_001"
-            | "zombie_apocalypse:zombie_002"
-            | "zombie_apocalypse:zombie_003"
-            | "zombie_apocalypse:zombie_004"
-    )
-}
-
-fn is_infector(kind: &str) -> bool {
-    matches!(
-        kind,
-        "minecraft:zombie"
-            | "minecraft:husk"
-            | "minecraft:drowned"
-            | "minecraft:zombie_villager"
-            | "zombie_apocalypse:zombie_001"
-            | "zombie_apocalypse:zombie_002"
-            | "zombie_apocalypse:zombie_003"
-            | "zombie_apocalypse:zombie_004"
             | "zombie_apocalypse:zombie_worms"
+            | "zombie_apocalypse:zombie_001"
+            | "zombie_apocalypse:zombie_002"
+            | "zombie_apocalypse:zombie_003"
+            | "zombie_apocalypse:zombie_004"
     )
 }
 
@@ -230,18 +216,22 @@ fn is_custom_kind(kind: &str) -> bool {
     )
 }
 
-fn is_monster_kind(kind: &str) -> bool {
-    let k = short_kind(kind);
-    matches!(
-        k,
-        "zombie" | "husk" | "drowned" | "zombie_villager" | "creeper" | "skeleton" | "stray"
-            | "bogged" | "spider" | "cave_spider" | "enderman" | "witch" | "slime"
-            | "magma_cube" | "silverfish" | "endermite" | "phantom" | "pillager" | "vindicator"
-            | "evoker" | "illusioner" | "ravager" | "guardian" | "elder_guardian"
-            | "wither_skeleton" | "wither" | "blaze" | "ghast" | "piglin" | "piglin_brute"
-            | "zombified_piglin" | "hoglin" | "zoglin" | "breeze" | "creaking" | "giant"
-            | "vex" | "warden" | "shulker"
-    ) || kind.starts_with("zombie_apocalypse:zombie")
+// Only modify our own spawns and the ordinary overworld zombie. Other dimensions,
+// spawners, commands and other mods retain their own placement rules.
+fn first_spawn_day(kind: &str) -> Option<i64> {
+    match kind {
+        "minecraft:zombie" | "minecraft:husk" | "minecraft:zombie_villager"
+        | "minecraft:drowned" | "zombie_apocalypse:zombie_001"
+        | "zombie_apocalypse:zombie_002" | "zombie_apocalypse:zombie_worms" => Some(2),
+        "zombie_apocalypse:zombie_003" => Some(21),
+        "zombie_apocalypse:zombie_004" => Some(41),
+        _ => None,
+    }
+}
+
+fn survival_target(host: &dyn ServerHost, p: PlayerRef) -> bool {
+    !p.is_creative(host).unwrap_or(true) && !p.is_spectator(host).unwrap_or(true)
+        && p.entity().is_alive(host).unwrap_or(false)
 }
 
 fn day_from_time(day_time: i64) -> i64 {
@@ -264,7 +254,7 @@ fn stage_for_day(day: i64) -> i32 {
 fn stage_name(stage: i32) -> &'static str {
     match stage {
         1 => "初期感染者",
-        2 => "发光尸群",
+        2 => "追踪尸群",
         3 => "迅捷尸群",
         4 => "拆墙者",
         5 => "强化血肉",
@@ -279,10 +269,10 @@ fn stage_name(stage: i32) -> &'static str {
 fn stage_desc(stage: i32) -> &'static str {
     match stage {
         1 => "丧尸还很普通",
-        2 => "丧尸开始发光",
+        2 => "丧尸追踪范围扩大",
         3 => "丧尸移动速度提升",
         4 => "丧尸会慢慢拆毁方块",
-        5 => "丧尸最大生命提升 20",
+        5 => "丧尸最大生命提升 10",
         6 => "丧尸会放置圆石墙",
         7 => "丧尸快速拆块并能高跳",
         8 => "丧尸速度再次提升",
@@ -334,13 +324,13 @@ fn player_lang(uuid: u128) -> String {
         .langs
         .get(&uuid)
         .cloned()
-        .unwrap_or_else(|| "en".to_owned())
+        .unwrap_or_else(|| "zh".to_owned())
 }
 
 fn stage_desc_en(stage: i32) -> &'static str {
     match stage {
         1 => "Zombies are still normal",
-        2 => "Zombies begin to mutate (glowing)",
+        2 => "Infected track players from farther away",
         3 => "Zombies start running faster",
         4 => "Zombies can break blocks (slow)",
         5 => "Zombies have more health",
@@ -350,10 +340,6 @@ fn stage_desc_en(stage: i32) -> &'static str {
         9 => "Zombies hit harder +2 damage",
         _ => "Zombie spawns doubled!",
     }
-}
-
-fn stage_desc_any(stage: i32, lang: &str) -> &'static str {
-    if lang == "zh" { stage_desc(stage) } else { stage_desc_en(stage) }
 }
 
 fn moon_name_lang(m: Moon, lang: &str) -> &'static str {
@@ -400,6 +386,7 @@ enum Notice {
     HordeWarn,
     HordeStart,
     HordeRetreat,
+    HordeExpired,
     HordeStatus(usize),
 }
 
@@ -449,7 +436,7 @@ fn notice_text(n: Notice, lang: &str) -> String {
             _ => "§c⚠ §lA zombie horde is approaching! Get ready! §c⚠".to_owned(),
         },
         Notice::HordeStart => match lang {
-            "zh" => "尸潮爆发了！约 150~300 只丧尸正从四面八方涌来，坚持 5 分钟！".to_owned(),
+            "zh" => "尸潮爆发了！丧尸将分批涌来，坚持 5 分钟！".to_owned(),
             "th" => "§4§l⚠⚠⚠ ฝูงซอมบี้บุกแล้ว! ⚠⚠⚠".to_owned(),
             _ => "§4§l⚠⚠⚠ THE HORDE HAS ARRIVED! ⚠⚠⚠".to_owned(),
         },
@@ -457,6 +444,11 @@ fn notice_text(n: Notice, lang: &str) -> String {
             "zh" => "尸潮被击退了！".to_owned(),
             "th" => "§aฝูงซอมบี้ถูกกำจัดแล้ว!".to_owned(),
             _ => "§aThe horde has been defeated!".to_owned(),
+        },
+        Notice::HordeExpired => match lang {
+            "zh" => "尸潮进攻结束，附近可能还有残余丧尸。".to_owned(),
+            "th" => "§eการบุกของฝูงซอมบี้สิ้นสุดแล้ว".to_owned(),
+            _ => "§eThe horde attack has ended; stragglers may remain.".to_owned(),
         },
         Notice::HordeStatus(rem) => match lang {
             "zh" => format!("尸潮来袭中：剩余约 {} 只丧尸。", rem),
@@ -492,6 +484,7 @@ fn cured_text(lang: &str) -> &'static str {
 
 fn language_name(lang: &str) -> &'static str {
     match lang {
+        "zh" => "中文",
         "th" => "ไทย",
         _ => "English",
     }
@@ -528,7 +521,16 @@ impl JavaRng {
     }
 }
 
-fn moon_for_day(world_seed: i64, day: i64) -> Option<Moon> {
+fn moon_for_day(seed: i64, day: i64) -> Option<Moon> {
+    if let Some((s, d, moon)) = RUNTIME.lock().unwrap().moon_cache {
+        if (s, d) == (seed, day) { return moon; }
+    }
+    let moon = calculate_moon(seed, day);
+    RUNTIME.lock().unwrap().moon_cache = Some((seed, day, moon));
+    moon
+}
+
+fn calculate_moon(world_seed: i64, day: i64) -> Option<Moon> {
     if day < 1 {
         return None;
     }
@@ -608,14 +610,6 @@ fn entity_kind(host: &dyn Host, entity: EntityRef) -> Option<String> {
     entity.kind(host).map(|k| k.id(host))
 }
 
-fn player_of_entity(host: &dyn ServerHost, entity_id: i32) -> Option<PlayerRef> {
-    let eid = u32::try_from(entity_id).ok()?;
-    host.players()
-        .server_players()
-        .into_iter()
-        .find(|p| p.entity().id() == eid)
-}
-
 fn same_dimension(p: &PlayerRef, host: &dyn Host, dimension: &str) -> bool {
     p.dimension(host)
         .map(|d| d.to_string() == dimension)
@@ -624,7 +618,7 @@ fn same_dimension(p: &PlayerRef, host: &dyn Host, dimension: &str) -> bool {
 
 fn mob_griefing(host: &dyn ServerHost, level: LevelRef) -> bool {
     matches!(
-        level.game_rule(host, "mobGriefing"),
+        level.game_rule(host, "minecraft:mob_griefing"),
         Ok(Some(GameRuleValue::Bool(true)))
     )
 }
@@ -662,23 +656,26 @@ fn is_true_wall(host: &dyn ServerHost, level: LevelRef, pos: [i32; 3]) -> bool {
             return false;
         }
     }
-    if collision_height(host, level, state, pos) < 0.9 {
+    if collision_height(host, level, state, pos) < 0.9 || host.block_entity(level, pos).is_some() {
         return false;
     }
     let hardness = host.block_states().destroy_speed(state).unwrap_or(-1.0);
     (0.0..=5.0).contains(&hardness)
 }
 
-fn zombie_stats(stage: i32, moon_night: bool, moon: Option<Moon>) -> (f64, f64, f64) {
-    let mut hp = if stage >= 5 { 40.0 } else { 20.0 };
-    let mut dmg = if stage >= 9 { 5.0 } else { 3.0 };
-    let mut spd = 0.23;
-    if stage >= 3 {
-        spd += 0.05;
-    }
-    if stage >= 8 {
-        spd += 0.07;
-    }
+fn zombie_stats(kind: &str, stage: i32, moon_night: bool, moon: Option<Moon>) -> (f64, f64, f64) {
+    // Base values correspond to horizon/entity_type. Stage bonuses precede moon multipliers.
+    let (mut hp, mut dmg, mut spd) = match kind {
+        "zombie_apocalypse:zombie_001" => (30.0, 4.0, 0.10),
+        "zombie_apocalypse:zombie_002" => (50.0, 2.0, 0.30),
+        "zombie_apocalypse:zombie_003" => (80.0, 4.5, 0.50),
+        "zombie_apocalypse:zombie_004" => (80.0, 6.0, 0.50),
+        _ => (20.0, 3.0, 0.23),
+    };
+    if stage >= 3 { spd += 0.05; }
+    if stage >= 5 { hp += 10.0; }
+    if stage >= 8 { spd += 0.07; }
+    if stage >= 9 { dmg += 2.0; }
     if moon_night {
         match moon {
             Some(Moon::Blood) => {
@@ -704,15 +701,24 @@ struct VialPart;
 
 impl VialPart {
     fn fill(&self, host: &mut dyn ServerHost, player: PlayerRef, hand: Hand) -> bool {
-        let slot = match hand {
-            Hand::Main => player.selected_slot(host).and_then(|s| u32::try_from(s).ok()),
-            Hand::Off => Some(40),
-        };
-        let Some(slot) = slot else { return false };
-        let Some(stack) = item_stack(host, "zombie_apocalypse:medicine_vials_water") else { return false };
-        if player.set_inventory_slot(host, slot, Some(stack)).is_err() {
-            return false;
-        }
+        let Ok(()) = host.transaction(|host, _| {
+            let slot = match hand {
+                Hand::Main => u32::try_from(player.selected_slot(host).ok_or(())?).map_err(|_| ())?,
+                Hand::Off => 40,
+            };
+            let held = host.living(player.entity()).and_then(|l| l.hand_item(host, hand)).ok_or(())?;
+            if item_id(host, &held) != "zombie_apocalypse:medicine_vials" { return Err(()); }
+            let filled = item_stack(host,"zombie_apocalypse:medicine_vials_water").ok_or(())?;
+            if player.is_creative(host).ok_or(())? {
+                return player.give_stack(host, filled).map_err(|_| ());
+            }
+            if let Some(rest) = held.shrink(1) {
+                player.set_inventory_slot(host, slot, Some(rest)).map_err(|_| ())?;
+                player.give_stack(host, filled).map_err(|_| ())
+            } else {
+                player.set_inventory_slot(host, slot, Some(filled)).map_err(|_| ())
+            }
+        }) else { return false };
         let _ = player.entity().play_sound(host, "minecraft:item.bottle.fill", 1.0, 1.0);
         true
     }
@@ -816,250 +822,84 @@ impl ItemPart for VialPart {
 // ─────────────────────────── 自定义实体渲染器 ───────────────────────────
 
 #[derive(Clone, Copy)]
-enum CustomMob {
-    Worms,
-    Zombie001,
-    Zombie002,
-    Zombie003,
-    Zombie004,
-}
-
-struct MobAssets {
-    root: ModelPart,
-    anims: Vec<(String, mod_api::KeyframeAnimation)>,
-}
-
-impl MobAssets {
-    fn new(mesh: mod_api::MeshDefinition, defs: &'static [render_models::AnimDef]) -> Self {
-        let root = mod_api::LayerDefinition::create(mesh, 64, 64).bake_root();
-        let anims = defs
-            .iter()
-            .map(|d| {
-                let mut bones: Vec<(String, Vec<mod_api::AnimationChannel>)> = Vec::new();
-                for ch in d.channels {
-                    let target = match ch.target {
-                        render_models::AnimTarget::POS => mod_api::AnimationTarget::Position,
-                        render_models::AnimTarget::ROT => mod_api::AnimationTarget::Rotation,
-                        render_models::AnimTarget::SCALE => mod_api::AnimationTarget::Scale,
-                    };
-                    let keyframes = ch
-                        .keys
-                        .iter()
-                        .map(|k| mod_api::Keyframe {
-                            time: k[0],
-                            pre: [k[1], k[2], k[3]],
-                            post: [k[1], k[2], k[3]],
-                            interpolation: mod_api::Interpolation::Linear,
-                        })
-                        .collect::<Vec<_>>();
-                    let channel = mod_api::AnimationChannel { target, keyframes };
-                    if let Some((_, list)) = bones.iter_mut().find(|(b, _)| b == ch.bone) {
-                        list.push(channel);
-                    } else {
-                        bones.push((ch.bone.to_string(), vec![channel]));
-                    }
-                }
-                let holder = mod_api::AnimationHolder {
-                    id: Identifier::parse(&format!("zombie_apocalypse:{}", d.name.to_lowercase())).expect("anim id"),
-                    length: d.length,
-                    looping: d.looping,
-                    bones,
-                    types: Vec::new(),
-                };
-                let baked = holder.bake(&root).expect("bake animation");
-                (d.name.to_string(), baked)
-            })
-            .collect();
-        Self { root, anims }
-    }
-
-    fn anim(&self, name: &str) -> Option<&mod_api::KeyframeAnimation> {
-        self.anims.iter().find(|(n, _)| n == name).map(|(_, a)| a)
-    }
-}
-
-static ASSETS_001: LazyLock<MobAssets> =
-    LazyLock::new(|| MobAssets::new(render_models::model_zombie001(), render_models::ANIMS_ZOMBIE001));
-static ASSETS_002: LazyLock<MobAssets> =
-    LazyLock::new(|| MobAssets::new(render_models::model_zombie002(), render_models::ANIMS_ZOMBIE002));
-static ASSETS_003: LazyLock<MobAssets> =
-    LazyLock::new(|| MobAssets::new(render_models::model_zombie003(), render_models::ANIMS_ZOMBIE003));
-static ASSETS_004: LazyLock<MobAssets> =
-    LazyLock::new(|| MobAssets::new(render_models::model_zombie004(), render_models::ANIMS_ZOMBIE004));
-static ASSETS_WORMS: LazyLock<MobAssets> =
-    LazyLock::new(|| MobAssets::new(render_models::model_worms(), render_models::ANIMS_WORMS));
-
-/// 客户端记录每只蠕虫的上次可见 age 与钻出动画起点 age：隐藏期间引擎不调用渲染，重新出现即视为钻出。
-static WORM_CLIENT: LazyLock<Mutex<HashMap<u32, (f32, f32)>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
-
-fn worm_emerge_start(id: u32, age: f32) -> f32 {
-    let Ok(mut map) = WORM_CLIENT.lock() else { return age; };
-    if map.len() > 256 {
-        map.retain(|_, (last, _)| (age - *last).abs() < 2.0);
-    }
-    if let Some((last, start)) = map.get_mut(&id) {
-        if *last <= age && age - *last <= 1.5 {
-            *last = age;
-            return *start;
-        }
-        *last = age;
-        *start = age;
-        return age;
-    }
-    map.insert(id, (age, age));
-    age
-}
+enum CustomMob { Civilian, Worker, Runner, Security, Heavy }
 
 struct CustomMobRenderer(CustomMob);
-
 impl CustomMobRenderer {
-    fn tex(&self) -> &'static str {
-        match self.0 {
-            CustomMob::Worms => "zombie_apocalypse:entity/zombie_worms",
-            CustomMob::Zombie001 => "zombie_apocalypse:entity/zombie001",
-            CustomMob::Zombie002 => "zombie_apocalypse:entity/zombie002",
-            CustomMob::Zombie003 => "zombie_apocalypse:entity/zombie003",
-            CustomMob::Zombie004 => "zombie_apocalypse:entity/zombie004",
-        }
+    // Color variation is stable for an entity's network ID throughout a session.
+    fn tex(&self, id: u32) -> &'static str {
+        let choices = match self.0 {
+            CustomMob::Civilian => ["zombie_apocalypse:entity/zombie_worms", "zombie_apocalypse:entity/zombie_worms_1", "zombie_apocalypse:entity/zombie_worms_2"],
+            CustomMob::Worker => ["zombie_apocalypse:entity/zombie001", "zombie_apocalypse:entity/zombie001_1", "zombie_apocalypse:entity/zombie001_2"],
+            CustomMob::Runner => ["zombie_apocalypse:entity/zombie002", "zombie_apocalypse:entity/zombie002_1", "zombie_apocalypse:entity/zombie002_2"],
+            CustomMob::Security => ["zombie_apocalypse:entity/zombie003", "zombie_apocalypse:entity/zombie003_1", "zombie_apocalypse:entity/zombie003_2"],
+            CustomMob::Heavy => ["zombie_apocalypse:entity/zombie004", "zombie_apocalypse:entity/zombie004_1", "zombie_apocalypse:entity/zombie004_2"],
+        };
+        choices[(id.wrapping_mul(2654435761) >> 16) as usize % choices.len()]
     }
 
-    fn assets(&self) -> &'static MobAssets {
-        match self.0 {
-            CustomMob::Worms => &ASSETS_WORMS,
-            CustomMob::Zombie001 => &ASSETS_001,
-            CustomMob::Zombie002 => &ASSETS_002,
-            CustomMob::Zombie003 => &ASSETS_003,
-            CustomMob::Zombie004 => &ASSETS_004,
-        }
-    }
-}
-
-impl CustomMobRenderer {
-    /// 服务端在丧尸近战命中时下发 swing 负载；这里把它换成该实体的攻击动画起点 age。
     fn attack_elapsed(&self, entity_id: u32, age: f32) -> Option<f32> {
         let mut starts = CLIENT_ATTACKS.lock().unwrap();
         if starts.len() > 256 {
-            starts.retain(|_, s| *s <= age + 1.0 && age - *s < 2.0);
+            starts.retain(|_, s| *s <= age + 1.0 && age - *s < 20.0);
         }
         let mut start = starts.get(&entity_id).copied();
         let mut swings = CLIENT_SWINGS.lock().unwrap();
-        if swings.len() > 512 {
-            swings.clear();
-        }
+        if swings.len() > 512 { swings.clear(); }
         if swings.remove(&entity_id) {
             starts.insert(entity_id, age);
             start = Some(age);
         }
         match start {
-            Some(s) if *(&age) >= s && age - s < 1.0 => Some(age - s),
-            Some(_) => {
-                starts.remove(&entity_id);
-                None
-            }
+            Some(s) if age >= s && age - s < self.attack_seconds() * 20.0 => Some(age - s),
+            Some(_) => { starts.remove(&entity_id); None }
             None => None,
         }
     }
 
-    /// 参考本模组各 ATTACK 关键帧动画的时长（秒），对应 render_models 中的 AnimDef.length。
     fn attack_seconds(&self) -> f32 {
         match self.0 {
-            CustomMob::Zombie001 => 0.4583,
-            CustomMob::Zombie002 => 0.7083,
-            CustomMob::Zombie003 => 0.3378,
-            CustomMob::Zombie004 => 0.3378,
-            CustomMob::Worms => 0.5,
+            CustomMob::Worker => 0.4583,
+            CustomMob::Runner => 0.45,
+            CustomMob::Security | CustomMob::Heavy => 0.4,
+            CustomMob::Civilian => 0.5,
         }
     }
 }
 
 impl EntityRenderer for CustomMobRenderer {
-    fn submit(
-        &self,
-        entity: &EntityRenderState,
-        draw: &mut dyn BlockEntityDrawContext,
-    ) -> Result<(), String> {
-        draw.rotate_about([0.0, 1.0, 0.0], -entity.yaw, [0.0, 0.0, 0.0]);
+    fn submit(&self, entity: &EntityRenderState, draw: &mut dyn BlockEntityDrawContext) -> Result<(), String> {
         let living = entity.living.as_ref();
-        if let Some(l) = living {
-            if l.death_time > 0.0 {
-                // 原版 LivingEntityRenderer.setupRotations 的倒地：绕 Z 轴在 20 tick 内翻倒
-                let t = (l.death_time / 20.0).clamp(0.0, 1.0);
-                draw.rotate_about([0.0, 0.0, 1.0], 90.0 * t, [0.0, 0.15, 0.0]);
-            }
-        }
-        let assets = self.assets();
-        let mut root = assets.root.clone();
-        let age = entity.age;
-        let dead = living.map(|l| l.death_time > 0.0).unwrap_or(false);
-        let attack = if dead { None } else { self.attack_elapsed(entity.id, age) };
-        let attack_len = self.attack_seconds();
-        let apply_attack = |root: &mut ModelPart, attack: Option<f32>| {
-            if let Some(elapsed) = attack {
-                if elapsed < attack_len {
-                    if let Some(anim) = assets.anim("ATTACK") {
-                        let mut state = mod_api::AnimationState::new();
-                        state.start((age - elapsed).round() as i32);
-                        anim.apply(root, &state, age);
-                    }
-                }
-            }
+        let dead = living.is_some_and(|l| l.death_time > 0.0);
+        let attack = if dead { None } else {
+            self.attack_elapsed(entity.id, entity.age).map(|ticks| ticks / (self.attack_seconds()*20.0))
         };
-        if matches!(self.0, CustomMob::Worms) {
-            // 参考蠕虫顺序：CRAWL_UP → WALK → ATTACK → STILL；隐藏时不渲染。
-            let start = worm_emerge_start(entity.id, age);
-            if let Some(crawl) = assets.anim("CRAWL_UP") {
-                let mut state = mod_api::AnimationState::new();
-                state.start(start.round() as i32);
-                crawl.apply(&mut root, &state, age);
-            }
-            if let Some(l) = living {
-                if l.walk_animation_speed > 0.001 && l.death_time <= 0.0 {
-                    if let Some(walk) = assets.anim("WALK") {
-                        walk.apply_walk(&mut root, l.walk_animation_pos, l.walk_animation_speed, 2.0, 2.5);
-                    }
-                }
-            }
-            apply_attack(&mut root, attack);
-            if let Some(still) = assets.anim("STILL") {
-                let mut state = mod_api::AnimationState::new();
-                state.start(0);
-                still.apply(&mut root, &state, age);
-            }
-        } else {
-            // 参考人形顺序（重置姿势后）：WALK → STILL → ATTACK → DEATH。
-            if let Some(l) = living {
-                if l.walk_animation_speed > 0.001 && l.death_time <= 0.0 {
-                    if let Some(walk) = assets.anim("WALK") {
-                        walk.apply_walk(&mut root, l.walk_animation_pos, l.walk_animation_speed, 2.0, 2.5);
-                    }
-                }
-            }
-            if let Some(still) = assets.anim("STILL") {
-                let mut state = mod_api::AnimationState::new();
-                state.start(0);
-                still.apply(&mut root, &state, age);
-            }
-            apply_attack(&mut root, attack);
-            if dead {
-                if let Some(l) = living {
-                    if let Some(death) = assets.anim("DEATH") {
-                        let mut state = mod_api::AnimationState::new();
-                        state.start((age - l.death_time).round() as i32);
-                        death.apply(&mut root, &state, age);
-                    }
-                }
-            }
-        }
+        let mut root = render_models::root();
+        render_models::pose(&mut root, render_models::Gait {
+            age: entity.age,
+            stride: living.map_or(0., |l| l.walk_animation_pos),
+            speed: living.map_or(0., |l| l.walk_animation_speed),
+            head_yaw: living.map_or(0., |l| l.y_rot),
+            head_pitch: living.map_or(entity.pitch, |l| l.x_rot),
+            strike: attack,
+            dead,
+            runner: matches!(self.0, CustomMob::Runner | CustomMob::Security | CustomMob::Heavy),
+        });
         draw.push();
-        // 等价 LivingEntityRenderer：翻转到模型坐标并落到脚底
-        draw.scale([1.0, -1.0, -1.0]);
-        draw.translate([0.0, -1.501, 0.0]);
-        if !draw.model_part(&root, self.tex(), 0xFFFF_FFFF) {
-            draw.pop();
-            return Err(format!("missing model texture {}", self.tex()));
+        draw.rotate_about([0.,1.,0.], -living.map_or(entity.yaw, |l| l.body_rot), [0.,0.,0.]);
+        if let Some(l) = living {
+            if dead {
+                draw.rotate_about([0.,0.,1.], 90.*(l.death_time/20.).clamp(0.,1.), [0.,0.15,0.]);
+            }
         }
+        let scale = living.map_or(1., |l| l.scale * l.age_scale).clamp(0.0625,16.) * 0.975;
+        draw.scale([scale,-scale,-scale]);
+        draw.translate([0.,-1.5,0.]);
+        let texture = self.tex(entity.id);
+        let tint = if living.is_some_and(|l| l.has_red_overlay) { 0xFFFF_B0B0 } else { 0xFFFF_FFFF };
+        let ok = draw.model_part(&root,texture,tint);
         draw.pop();
-        Ok(())
+        if ok { Ok(()) } else { Err(format!("missing infected model texture {texture}")) }
     }
 }
 
@@ -1077,12 +917,11 @@ fn nbt_i32(nbt: &Compound, key: &str) -> i32 {
     }
 }
 
-fn med_slot_count(items: &[Option<ItemStack>], idx: usize) -> bool {
-    items.get(idx).and_then(|s| s.as_ref()).is_some()
-}
-
 fn med_recipe_result(input: Option<&ItemStack>, ingredient_id: &str, host: &dyn Host) -> Option<&'static str> {
-    let id = input?.item().id(host);
+    let input = input?;
+    // Hoppers can bypass menu stack limits. Never replace a multi-item input.
+    if input.count() != 1 { return None; }
+    let id = input.item().id(host);
     match (id.as_str(), ingredient_id) {
         ("zombie_apocalypse:medicine_vials_water", "minecraft:nether_wart") => {
             Some("zombie_apocalypse:medicine_vials_pure_water")
@@ -1131,7 +970,7 @@ impl BlockEntityPart for MedicineTablePart {
         let mut brew_target = nbt_i32(&e.entity.nbt, "brew_target").max(0);
         let mut changed = false;
         if can_brew {
-            if brew_target == 0 {
+            if brew_target != target {
                 brew_target = target;
                 brew_time = 0;
             }
@@ -1139,26 +978,15 @@ impl BlockEntityPart for MedicineTablePart {
             if brew_time >= brew_target {
                 brew_time = 0;
                 brew_target = 0;
+                let mut produced = false;
                 for i in 2..5 {
-                    let result = {
-                        let input = e.entity.items.get(i).and_then(|s| s.as_ref());
-                        med_recipe_result(input, &ingredient_id, host)
-                    };
-                    if let Some(result_id) = result {
-                        let remaining = e.entity.items.get(i).and_then(|s| s.as_ref()).map(|s| s.count()).unwrap_or(0);
-                        if remaining <= 1 {
-                            let _ = result_id;
-                            e.entity.items[i] = item_stack(host, result_id);
-                        } else {
-                            if let Some(mut stack) = e.entity.items.get(i).and_then(|s| s.clone()) {
-                                let _ = stack.set_count(remaining - 1);
-                                e.entity.items[i] = Some(stack);
-                            }
-                            // 参考实现整槽替换为 1 个成品
-                            e.entity.items[i] = item_stack(host, result_id);
-                        }
+                    let input = e.entity.items.get(i).and_then(Option::as_ref);
+                    if let Some(out) = med_recipe_result(input, &ingredient_id, host).and_then(|id| item_stack(host,id)) {
+                        e.entity.items[i] = Some(out);
+                        produced = true;
                     }
                 }
+                if !produced { return; }
                 if let Some(mut ing) = e.entity.items.first().and_then(|s| s.clone()) {
                     let n = ing.count();
                     if n <= 1 {
@@ -1180,7 +1008,7 @@ impl BlockEntityPart for MedicineTablePart {
             e.entity.nbt.insert("brew_target".into(), Tag::Int(brew_target));
         }
         let progress = if brew_target > 0 { brew_time * 400 / brew_target } else { 0 };
-        if e.entity.data.len() < 1 {
+        if e.entity.data.is_empty() {
             e.entity.data.resize(1, 0);
         }
         if e.entity.data[0] != progress {
@@ -1324,6 +1152,8 @@ fn broadcast_swings(host: &mut dyn ServerHost, players: &[PlayerRef]) {
 impl Hooks for ZombieApocalypse {
     fn register(&self, registrar: &mut dyn Registrar, _cx: &RegistrationContext) {
         let _ = registrar.register_setting(SettingSpec::toggle("show_hud", "显示惊变状态", true));
+        let _ = registrar.register_setting(SettingSpec::toggle("apocalypse_fog", "末日雾气", true));
+        let _ = registrar.register_setting(SettingSpec::toggle("colored_moonlight", "特殊月夜环境色", true));
 
         let item = registrar.item_key("zombie_apocalypse:medicine_vials");
         registrar.item_part(item, VialPart);
@@ -1359,10 +1189,10 @@ impl Hooks for ZombieApocalypse {
             |value: SwingState, _cx: &mut dyn IPayloadContext| {
                 if value.entity_id >= 0 {
                     let mut swings = CLIENT_SWINGS.lock().unwrap();
-            if swings.len() > 512 {
-                swings.clear();
-            }
-            swings.insert(value.entity_id as u32);
+                    if swings.len() > 512 {
+                        swings.clear();
+                    }
+                    swings.insert(value.entity_id as u32);
                 }
                 Ok(())
             },
@@ -1387,6 +1217,10 @@ impl Hooks for ZombieApocalypse {
             return Flow::Continue;
         };
         if id != "zombie_apocalypse:medicine_table" {
+            if id.ends_with("_door") || id.ends_with("_trapdoor") || id.ends_with("_fence_gate") ||
+                matches!(id.as_str(),"minecraft:chest" | "minecraft:trapped_chest" | "minecraft:barrel" | "minecraft:lever") {
+                awareness::noise(player,host,14.0);
+            }
             return Flow::Continue;
         }
         if let Some(entity) = host.block_entity(level, event.click.pos) {
@@ -1408,40 +1242,24 @@ impl Hooks for ZombieApocalypse {
     ) {
         event.renderers.register(
             "zombie_apocalypse:zombie_worms".to_owned(),
-            Arc::new(CustomMobRenderer(CustomMob::Worms)),
+            Arc::new(CustomMobRenderer(CustomMob::Civilian)),
         );
         event.renderers.register(
             "zombie_apocalypse:zombie_001".to_owned(),
-            Arc::new(CustomMobRenderer(CustomMob::Zombie001)),
+            Arc::new(CustomMobRenderer(CustomMob::Worker)),
         );
         event.renderers.register(
             "zombie_apocalypse:zombie_002".to_owned(),
-            Arc::new(CustomMobRenderer(CustomMob::Zombie002)),
+            Arc::new(CustomMobRenderer(CustomMob::Runner)),
         );
         event.renderers.register(
             "zombie_apocalypse:zombie_003".to_owned(),
-            Arc::new(CustomMobRenderer(CustomMob::Zombie003)),
+            Arc::new(CustomMobRenderer(CustomMob::Security)),
         );
         event.renderers.register(
             "zombie_apocalypse:zombie_004".to_owned(),
-            Arc::new(CustomMobRenderer(CustomMob::Zombie004)),
+            Arc::new(CustomMobRenderer(CustomMob::Heavy)),
         );
-    }
-
-    fn entity_size(&self, host: &dyn Host, event: &mut EntitySizeEvent<'_>) {
-        let Some(key) = event.entity.kind(host) else { return };
-        let kind = key.id(host);
-        let (w, h, eye) = match kind.as_str() {
-            "zombie_apocalypse:zombie_001"
-            | "zombie_apocalypse:zombie_002"
-            | "zombie_apocalypse:zombie_003"
-            | "zombie_apocalypse:zombie_004" => (0.8_f32, 2.0_f32, 1.7_f32),
-            "zombie_apocalypse:zombie_worms" => (0.6_f32, 0.5_f32, 0.425_f32),
-            _ => return,
-        };
-        event.size[0] = w;
-        event.size[1] = h;
-        event.size[2] = eye;
     }
 
     fn build_creative_mode_tab_contents(
@@ -1466,7 +1284,7 @@ impl Hooks for ZombieApocalypse {
             let player = match event.source {
                 CommandSource::Player { player, .. } => *player,
                 _ => {
-                    let _ = host.commands().feedback(Text::literal("§7Usage: /zombie <en|th>"));
+                    let _ = host.commands().feedback(Text::literal("§7/zombie lang <zh|en|th>"));
                     return Flow::Cancel;
                 }
             };
@@ -1474,11 +1292,7 @@ impl Hooks for ZombieApocalypse {
             let sub = literals.get(1).map(String::as_str).unwrap_or("");
             if sub.is_empty() {
                 let lang = player_lang(uuid);
-                let msg = if lang == "th" {
-                    "§7ภาษาปัจจุบัน: ภาษาไทย"
-                } else {
-                    "§7Current language: English"
-                };
+                let msg = format!("§7/zombie lang <zh|en|th> · {}", language_name(&lang));
                 let _ = host.commands().feedback(Text::literal(msg));
                 return Flow::Cancel;
             }
@@ -1487,122 +1301,115 @@ impl Hooks for ZombieApocalypse {
                     Some(CommandArgumentValue::String(v)) => v.to_lowercase(),
                     _ => String::new(),
                 };
-                if matches!(arg.as_str(), "en" | "th") {
+                if matches!(arg.as_str(), "zh" | "en" | "th") {
                     RUNTIME.lock().unwrap().langs.insert(uuid, arg.clone());
-                    let msg = if arg == "th" {
+                    let msg = if arg == "zh" { "§a已切换为中文" } else if arg == "th" {
                         "§aเปลี่ยนภาษาเป็นภาษาไทยแล้ว!"
                     } else {
                         "§aLanguage switched to English!"
                     };
                     let _ = host.commands().feedback(Text::literal(msg));
                 } else {
-                    let _ = host.commands().feedback(Text::literal("§7Usage: /zombie <en|th>"));
+                    let _ = host.commands().feedback(Text::literal("§7/zombie lang <zh|en|th>"));
                 }
                 return Flow::Cancel;
             }
-            let _ = host.commands().feedback(Text::literal("§7Usage: /zombie <en|th>"));
+            let _ = host.commands().feedback(Text::literal("§7/zombie lang <zh|en|th>"));
             return Flow::Cancel;
         }
         Flow::Continue
     }
 
     fn mob_spawn_placement_check(&self, host: &dyn Host, event: &mut MobSpawnPlacementCheckEvent<'_>) {
-        // 刷怪笼刷怪不受限制（同参考 SpawnRestrictionMixin 对 SpawnReason.SPAWNER 直接放行）。
-        if event.reason == SpawnReason::Spawner {
-            return;
+        if event.reason != SpawnReason::Natural || event.dimension != "minecraft:overworld" { return; }
+        let Some(first) = first_spawn_day(event.kind) else { return };
+        let Some(time) = event.level.day_time(host) else { return };
+        let delayed = event.kind == "zombie_apocalypse:zombie_002"
+            && tick_of_day(time) < 12000 && rand_f64() < 0.5;
+        if day_from_time(time) < first || delayed {
+            *event.result = SpawnCheck::Fail;
         }
-        if !is_monster_kind(event.kind) {
-            return;
-        }
-        let short = short_kind(event.kind);
-        if short == "creeper" {
-            return;
-        }
-        let time = event.level.day_time(host).unwrap_or(0);
-        let day = day_from_time(time);
-        if matches!(short, "zombie" | "zombie_worms" | "zombie_001" | "zombie_002") {
-            // 第 1 天自然刷怪禁止出现丧尸；其它刷怪原因仍允许。
-            if event.reason == SpawnReason::Natural && day <= 1 {
-                *event.result = SpawnCheck::Fail;
-                return;
-            }
-            // 002 白天自然刷出有一半概率失败。
-            if short == "zombie_002" && tick_of_day(time) < 12000 && rand_f64() < 0.5 {
-                *event.result = SpawnCheck::Fail;
-                return;
-            }
-            // 参考会覆盖原版刷怪谓词（包括光照），白天也能自然刷出丧尸类。
-            *event.result = SpawnCheck::Succeed;
-            return;
-        }
-        *event.result = SpawnCheck::Fail;
+        // Preserve vanilla and other mods' placement checks (notably drowned water checks).
+        // The independently budgeted surface scheduler handles daytime spawning.
     }
 
     fn finalize_spawn(&self, _host: &dyn Host, event: &mut FinalizeSpawnEvent<'_>) -> Flow {
         if event.spawn_cancelled {
             return Flow::Continue;
         }
-        if !matches!(event.reason, SpawnReason::Natural | SpawnReason::Structure) {
+        if event.dimension != "minecraft:overworld" || !matches!(event.reason, SpawnReason::Natural | SpawnReason::Structure) {
             return Flow::Continue;
         }
         if !is_zombie_kind(event.kind) {
             return Flow::Continue;
         }
         let mut rt = RUNTIME.lock().unwrap();
-        if rt.pending_clones.len() < 256 {
+        if rt.pending_clones.len() < 32 {
             rt.pending_clones.push((event.dimension.to_owned(), event.pos, event.reason));
         }
         Flow::Continue
     }
 
+    fn entity_tick_listened(&self, _host: &mut dyn ServerHost, event: &mut mod_api::EntityTickListenedEvent) {
+        event.listened = true;
+    }
+
     fn entity_tick_post(&self, host: &mut dyn ServerHost, event: &mut EntityTickPostEvent<'_>) {
-        let kind = event.kind.to_owned();
-        if !is_custom_kind(&kind) && !is_zombie_kind(&kind) {
+        if event.kind == "minecraft:creeper" {
+            if !RUNTIME.lock().unwrap().creeper_adjusted.contains(&event.entity) {
+                if let Some(living) = host.entity(event.entity).and_then(|e| host.living(e)) {
+                    if living.set_attribute_base(host, "minecraft:follow_range", 5.0) {
+                        RUNTIME.lock().unwrap().creeper_adjusted.insert(event.entity);
+                    }
+                }
+            }
             return;
         }
-        let Some(entity) = host.entity(event.entity) else { return };
-        let Some(level) = entity.level(host) else { return };
-        let Some(day_time) = level.day_time(host) else { return };
-        let day = day_from_time(day_time);
-        let stage = stage_for_day(day);
-        let seed = level.seed(host).unwrap_or(0);
-        let moon = moon_for_day(seed, day);
-        let moon_night = is_night(day_time) && moon.is_some();
-        let Some(living) = host.living(entity) else { return };
-        {
-            let mut rt = RUNTIME.lock().unwrap();
-            update_zombie_attrs(host, entity, living, &kind, stage, moon_night, moon, &mut rt);
+        let kind = event.kind;
+        if !is_custom_kind(kind) && !is_zombie_kind(kind) {
+            return;
         }
-        if stage >= 2 && kind != "zombie_apocalypse:zombie_worms" {
-            entity.set_glowing(host, true);
+        let newly_seen = RUNTIME.lock().unwrap().zombie_ids.insert(event.entity);
+        // Attribute changes only occur at stage and moon transitions.
+        let refresh = newly_seen || (SERVER_TICK.load(Ordering::Relaxed) + u64::from(event.entity)) % 20 == 0;
+        let sunlight_immune = is_custom_kind(kind) || is_zombie_kind(kind);
+        if !refresh && !sunlight_immune { return; }
+        let Some(entity) = host.entity(event.entity) else {
+            RUNTIME.lock().unwrap().zombie_ids.remove(&event.entity);
+            return;
+        };
+        if newly_seen { horde::track_returning(host, entity); }
+        if refresh {
+            let Some(level) = entity.level(host) else { return };
+            let Some(day_time) = level.day_time(host) else { return };
+            let day = day_from_time(day_time);
+            let stage = stage_for_day(day);
+            let seed = level.seed(host).unwrap_or(0);
+            let moon = moon_for_day(seed, day);
+            let moon_night = is_night(day_time) && moon.is_some();
+            if let Some(living) = host.living(entity) {
+                update_zombie_attrs(host, entity, living, kind, stage, moon_night, moon);
+            }
         }
-        // 参考 003/004 覆写 isAffectedByDaylight() = false；蠕虫继承蠹虫也不怕日光。
-        // 001/002 保持原版僵尸的白天燃烧。
-        if matches!(
-            kind.as_str(),
-            "zombie_apocalypse:zombie_003" | "zombie_apocalypse:zombie_004" | "zombie_apocalypse:zombie_worms"
-        ) && !entity.is_in_lava(host).unwrap_or(false)
-        {
-            let _ = entity.extinguish_fire(host);
+        if sunlight_immune && entity.is_on_fire(host).unwrap_or(false) && !entity.is_in_lava(host).unwrap_or(false) {
+            if let (Some(level),Some(pos)) = (entity.level(host),entity.position(host)) {
+                let foot = pos.map(|v| v.floor() as i32);
+                let below = [foot[0],foot[1]-1,foot[2]];
+                let exposed = host.level("minecraft:overworld") == Some(level)
+                    && level.day_time(host).is_some_and(|t| !is_night(t))
+                    && level.can_see_sky(host,foot).unwrap_or(false);
+                let in_fire = [foot, below].iter().any(|&p| block_id(host,level,p).is_some_and(|id|
+                    matches!(id.as_str(), "minecraft:fire" | "minecraft:soul_fire" | "minecraft:magma_block" | "minecraft:campfire" | "minecraft:soul_campfire")));
+                if exposed && !in_fire { let _ = entity.extinguish_fire(host); }
+            }
         }
     }
 
-    fn living_experience_drop(&self, host: &mut dyn ServerHost, event: &mut LivingExperienceDropEvent<'_>) -> Flow {
-        let mut amount = event.amount.max(0);
-        if event.kind == "zombie_apocalypse:zombie_002" {
-            amount = 1;
-        } else if event.kind == "zombie_apocalypse:zombie_worms" {
-            amount = 2;
-        }
-        event.amount = amount;
-        if let Some(uuid) = event.attacking_player {
-            if amount > 0 {
-                if let Some(player) = host.player(uuid) {
-                    let _ = player.give_experience_points(host, amount as u32);
-                }
-            }
-            event.cancelled = true;
-            return Flow::Cancel;
+    fn living_experience_drop(&self, _host: &mut dyn ServerHost, event: &mut LivingExperienceDropEvent<'_>) -> Flow {
+        match event.kind {
+            "zombie_apocalypse:zombie_002" => event.amount = 1,
+            "zombie_apocalypse:zombie_worms" => event.amount = 5,
+            _ => {}
         }
         Flow::Continue
     }
@@ -1614,10 +1421,10 @@ impl Hooks for ZombieApocalypse {
         if matches!(event.kind, "zombie_apocalypse:zombie_003" | "zombie_apocalypse:zombie_004") {
             return Flow::Continue;
         }
-        let Some(pos) = host.entity(event.entity).and_then(|e| e.position(host)) else {
+        let Some(pos) = host.entity(event.entity).and_then(|e| e.position(host))
+            .or_else(|| event.drops.first().map(|drop| drop.position)) else {
             return Flow::Continue;
         };
-        event.drops.clear();
         let mut new_drops: Vec<ItemDrop> = Vec::new();
         let mut push = |id: &str, count: i32| {
             if count <= 0 {
@@ -1632,9 +1439,9 @@ impl Hooks for ZombieApocalypse {
         };
         match short_kind(event.kind) {
             "zombie_worms" => {
-                // 参考：实体战利品表 1~2（抢夺 +0~1）+ dropCustomDeathLoot 额外 1~2。
                 let looting = looting_level(host, event.source.causing);
-                push("zombie_apocalypse:blood_clot", rand_range(1, 2) + rand_range(1, 2) + looting);
+                push("minecraft:rotten_flesh", rand_range(1, 2) + looting);
+                push("zombie_apocalypse:blood_clot", 1);
             }
             "zombie_001" => {
                 push("minecraft:bone", rand_range(1, 3));
@@ -1647,7 +1454,14 @@ impl Hooks for ZombieApocalypse {
             }
             _ => {}
         }
-        event.drops.extend(new_drops);
+        if !new_drops.is_empty() {
+            // The engine also includes equipment and drops from other mods here.
+            event.drops.retain(|drop| {
+                let key = drop.stack.item();
+                !new_drops.iter().any(|added| added.stack.item() == key)
+            });
+            event.drops.extend(new_drops);
+        }
         Flow::Continue
     }
 
@@ -1667,32 +1481,41 @@ impl Hooks for ZombieApocalypse {
         if attacker <= 0 {
             return Flow::Continue;
         }
-        let victim_eid = match u32::try_from(event.entity) {
-            Ok(v) => v,
-            Err(_) => return Flow::Continue,
-        };
+        if event.entity < 0 { return Flow::Continue; }
         let mut rt = RUNTIME.lock().unwrap();
         let attacker_id = attacker as u32;
         if !rt.zombie_ids.contains(&attacker_id) {
             return Flow::Continue;
         }
-        if rt.pending_swings.len() < 128 {
+        if rt.pending_swings.len() < 128 && !rt.pending_swings.contains(&attacker_id) {
             rt.pending_swings.push(attacker_id);
         }
-        let Some(uuid) = rt.player_entities.get(&victim_eid).copied() else {
-            return Flow::Continue;
-        };
-        if rt.infected.contains(&uuid) || rt.pending_infect.contains(&uuid) {
-            rt.infection_hits.insert(uuid, 0);
-            return Flow::Continue;
+        Flow::Continue
+    }
+
+    fn living_damage_post(&self, _host: &mut dyn LevelRandomHost, event: &mut mod_api::LivingDamagePostEvent<'_>) {
+        if event.container.health_damage() <= 0.0 { return; }
+        let Ok(victim) = u32::try_from(event.entity) else { return };
+        let attacker = if event.source.causing != 0 { event.source.causing } else { event.source.direct };
+        let mut rt = RUNTIME.lock().unwrap();
+        let Some(uuid) = rt.player_entities.get(&victim).copied() else { return };
+        awareness::blood(&mut rt, uuid, SERVER_TICK.load(Ordering::Relaxed));
+        if attacker > 0 && rt.zombie_ids.contains(&(attacker as u32)) { rt.record_hit(uuid); }
+    }
+
+    fn player_destroyed_block(&self, host: &mut dyn ServerHost, _event: &mut mod_api::PlayerDestroyedBlockEvent) {
+        if let Some(player) = host.players().acting_player() {
+            awareness::noise(player,host,28.0);
         }
-        let hits = rt.infection_hits.get(&uuid).copied().unwrap_or(0) + 1;
-        if hits >= 5 {
-            rt.infection_hits.insert(uuid, 0);
-            rt.infection_warned.remove(&uuid);
-            rt.pending_infect.push(uuid);
-        } else {
-            rt.infection_hits.insert(uuid, hits);
+    }
+
+    fn entity_place(&self, host: &mut dyn ServerHost, event: &mut mod_api::EntityPlaceEvent) -> Flow {
+        if !event.cancelled {
+            if let Some(placer) = event.placer {
+                if let Some(player) = host.players().server_players().into_iter().find(|p| p.entity().id() == placer.id()) {
+                    awareness::noise(player,host,16.0);
+                }
+            }
         }
         Flow::Continue
     }
@@ -1715,14 +1538,13 @@ impl Hooks for ZombieApocalypse {
             return;
         };
         let Some(living) = host.living(entity) else { return };
-        if !has_effect(host, living, INFECTION_ID) {
+        if !has_effect(host, living, INFECTION_ID) && !RUNTIME.lock().unwrap().pending_infect.contains(&uuid) {
             return;
         }
         remove_effect(host, living, INFECTION_ID);
         {
             let mut rt = RUNTIME.lock().unwrap();
-            rt.infection_warned.remove(&uuid);
-            rt.infection_hits.insert(uuid, 0);
+            rt.clear_infection(uuid);
         }
         if let Some(player) = host.player(uuid) {
             let lang = player_lang(uuid);
@@ -1735,7 +1557,6 @@ impl Hooks for ZombieApocalypse {
             return Flow::Continue;
         };
         let ing_id = item_id(host, &ingredient);
-        let ing_count = ingredient.count();
         let (input_id, output_id) = if ing_id == "minecraft:nether_wart" {
             ("zombie_apocalypse:medicine_vials_water", "zombie_apocalypse:medicine_vials_pure_water")
         } else if ing_id == "minecraft:golden_apple" {
@@ -1746,7 +1567,7 @@ impl Hooks for ZombieApocalypse {
         let mut brewed = 0u32;
         for slot in 0..3 {
             let Some(input) = event.stacks[slot].clone() else { continue };
-            if item_id(host, &input) != input_id {
+            if input.count() != 1 || item_id(host, &input) != input_id {
                 continue;
             }
             if let Some(out) = item_stack(host, output_id) {
@@ -1757,13 +1578,7 @@ impl Hooks for ZombieApocalypse {
         if brewed == 0 {
             return Flow::Continue;
         }
-        let remain = ing_count.saturating_sub(brewed.min(3));
-        if remain == 0 {
-            event.stacks[3] = None;
-        } else if let Some(mut ing) = item_stack(host, &ing_id) {
-            let _ = ing.set_count(remain);
-            event.stacks[3] = Some(ing);
-        }
+        event.stacks[3] = ingredient.shrink(1);
         Flow::Cancel
     }
 
@@ -1773,9 +1588,12 @@ impl Hooks for ZombieApocalypse {
         }
         let now = SERVER_TICK.fetch_add(1, Ordering::Relaxed) + 1;
         let players = host.players().server_players();
+        if now == 1 || now % 100 == 0 { horde::initialize(host); }
         if players.is_empty() {
-            RUNTIME.lock().unwrap().player_entities.clear();
-            RUNTIME.lock().unwrap().zombie_ids.clear();
+            let mut rt = RUNTIME.lock().unwrap();
+            rt.player_entities.clear();
+            rt.zombie_ids.clear();
+            rt.stimuli.clear();
             return;
         }
         {
@@ -1787,23 +1605,59 @@ impl Hooks for ZombieApocalypse {
         }
         broadcast_swings(host, &players);
         self.tick_infection(host, &players);
+        self.tick_outbreaks(host);
         self.tick_pending_clones(host);
-        if now % 5 == 0 {
+        if now % 10 == 0 {
             self.tick_noise(host, &players);
+            awareness::tick(host, &players, now);
         }
-        self.tick_zombies(host, &players, now);
+        if now % 5 == 0 { self.tick_zombies(host, &players, now); }
         if now % 20 == 0 {
-            self.tick_creepers(host, &players);
             self.tick_day_and_moon(host, &players);
         }
-        // 参考 HordeManager 挂在世界 tick 上，每 tick 更新计时、存活数与补刷。
-        self.tick_horde(host, &players);
+        // 每个世界共用一份尸潮进度。
+        horde::tick(host, &players, now);
+    }
+
+    fn entity_leave_level(&self, _host: &mut dyn ServerHost, event: &mut mod_api::EntityLeaveLevelEvent<'_>) {
+        let id = event.entity;
+        if event.kind != "minecraft:player" && event.kind != "minecraft:creeper"
+            && !is_custom_kind(event.kind) && !is_zombie_kind(event.kind) { return; }
+        let mut rt = RUNTIME.lock().unwrap();
+        rt.zombie_ids.remove(&id);
+        rt.zombies.remove(&id);
+        rt.break_prog.remove(&id);
+        rt.jump_cd.remove(&id);
+        rt.place_cd.remove(&id);
+        rt.creeper_adjusted.remove(&id);
+        rt.horde.ids.remove(&id);
+        if let Some(uuid) = rt.player_entities.remove(&id) { rt.clear_infection(uuid); rt.stimuli.remove(&uuid); }
+    }
+
+    fn server_stopping(&self, host: &mut dyn ServerHost, _event: &mut mod_api::ServerStoppingEvent) {
+        horde::save_current(host);
     }
 
     fn server_stopped(&self, _host: &mut dyn ServerHost, _event: &mut ServerStoppedEvent) {
         SERVER_TICK.store(0, Ordering::Relaxed);
         *RUNTIME.lock().unwrap() = Runtime::new();
         *HUD.lock().unwrap() = Some(HudState::inactive());
+        CLIENT_SWINGS.lock().unwrap().clear();
+        CLIENT_ATTACKS.lock().unwrap().clear();
+    }
+
+    fn client_level_unload(&self, _host: &mut dyn ClientHost, _event: &mut mod_api::ClientLevelUnloadEvent<'_>) {
+        *HUD.lock().unwrap() = Some(HudState::inactive());
+        CLIENT_SWINGS.lock().unwrap().clear();
+        CLIENT_ATTACKS.lock().unwrap().clear();
+    }
+
+    fn render_fog(&self, host: &dyn ClientHost, event: &mut mod_api::RenderFogEvent<'_>) {
+        environment::render_fog(host,event);
+    }
+
+    fn compute_sky_color(&self, host: &dyn ClientHost, event: &mut mod_api::ComputeSkyColorEvent<'_>) {
+        environment::sky(host,event);
     }
 
     fn gui_render_post(&self, host: &dyn ClientHost, event: &mut GuiRenderPostEvent<'_>) {
@@ -1830,7 +1684,7 @@ impl Hooks for ZombieApocalypse {
                 format!("今晚{}升起", state.moon_name)
             };
             let w2 = event.batch.text_width(&line2);
-            event.batch.text(&line2, [((width - w2) / 2.0).floor().max(2.0), y], 0xFFFF_6A6A, true);
+            event.batch.text(&line2, [((width - w2) / 2.0).floor().max(2.0), y], environment::moon_hud_color(&state.moon_name), true);
             y += 11.0;
         }
         if state.horde_active {
@@ -1864,28 +1718,8 @@ fn pick_horde_kind() -> &'static str {
     }
 }
 
-fn horde_ring_point(center: [f64; 3]) -> [f64; 3] {
-    let angle = rand_f64() * std::f64::consts::TAU;
-    let dist = 100.0 + rand_f64() * 50.0;
-    [center[0] + angle.cos() * dist, center[1], center[2] + angle.sin() * dist]
-}
-
-fn summon_horde_member(
-    host: &mut dyn ServerHost,
-    kind: &str,
-    at: [f64; 3],
-    target: Option<LivingRef>,
-) -> Option<u32> {
-    let id = host.summon("minecraft:overworld", kind, at, Compound::new())?;
-    if let Some(e) = host.entity(id) {
-        if let Some(mob) = host.mob(e) {
-            let _ = mob.set_can_pick_up_loot(host, true);
-            if let Some(t) = target {
-                let _ = mob.set_target(host, Some(t));
-            }
-        }
-    }
-    Some(id)
+fn scaled_health(hp: f32, previous: f32, next: f32) -> f32 {
+    if previous > 0.0 { (hp / previous).clamp(0.0, 1.0) * next } else { hp.min(next) }
 }
 
 fn update_zombie_attrs(
@@ -1896,40 +1730,35 @@ fn update_zombie_attrs(
     stage: i32,
     moon_night: bool,
     moon: Option<Moon>,
-    rt: &mut Runtime,
 ) {
     let moon_code = if moon_night { moon.map(Moon::code).unwrap_or(0) } else { 0 };
     let eid = entity.id();
-    let old = rt.zombies.get(&eid).cloned();
+    let old = RUNTIME.lock().unwrap().zombies.get(&eid).cloned();
     if let Some(old) = &old {
         if old.stage == stage && old.moon == moon_code {
             return;
         }
     }
-    let hp_bonus = old.as_ref().map(|c| c.hp_bonus).unwrap_or(0.0);
-    if kind == "zombie_apocalypse:zombie_worms" {
-        let boosted = rt.zombie_worms_boost.contains(&eid);
-        let hp = if boosted { 15.0 } else { 6.0 };
-        living.set_attribute_base(host, "minecraft:max_health", hp);
-        living.set_attribute_base(host, "minecraft:attack_damage", 3.0);
-        living.set_attribute_base(host, "minecraft:movement_speed", 0.23);
-        if old.is_none() {
-            living.set_attribute_base(host, "minecraft:follow_range", 16.0);
+    let Some(current) = living.health(host).filter(|hp| *hp > 0.0) else { return };
+    let previous = living.max_health(host).unwrap_or(current);
+    let hp_bonus = old.as_ref().map(|c| c.hp_bonus).unwrap_or_else(|| {
+        if entity.tags(host).is_some_and(|tags| tags.iter().any(|t| t == "za_outbreak_boost")) { 20.0 } else { 0.0 }
+    });
+    let (hp, dmg, spd) = zombie_stats(kind, stage, moon_night, moon);
+    let max_hp = hp + hp_bonus as f64;
+    living.set_attribute_base(host, "minecraft:max_health", max_hp);
+    living.set_attribute_base(host, "minecraft:attack_damage", dmg);
+    living.set_attribute_base(host, "minecraft:movement_speed", spd);
+    living.set_attribute_base(host, "minecraft:follow_range", if stage >= 7 {40.0} else if stage >= 2 {38.0} else {36.0});
+    let _ = living.set_health(host, scaled_health(current,previous,max_hp as f32));
+    // Migrate saved invisible burrowers and permanent mod-generated glow. Respect potion effects.
+    if old.is_none() {
+        if kind == "zombie_apocalypse:zombie_worms" && !has_effect(host,living,"minecraft:invisibility") {
+            let _ = entity.set_invisible(host,false);
         }
-        let _ = living.set_health(host, hp as f32);
-    } else {
-        let (hp, dmg, spd) = zombie_stats(stage, moon_night, moon);
-        let max_hp = hp + hp_bonus as f64;
-        living.set_attribute_base(host, "minecraft:max_health", max_hp);
-        living.set_attribute_base(host, "minecraft:attack_damage", dmg);
-        living.set_attribute_base(host, "minecraft:movement_speed", spd);
-        if old.is_none() {
-            let follow = 15.0 + (rand_u32() % 1000) as f64 / 1000.0 * 5.0;
-            living.set_attribute_base(host, "minecraft:follow_range", follow);
-        }
-        let _ = living.set_health(host, max_hp as f32);
+        if !has_effect(host,living,"minecraft:glowing") { let _ = entity.set_glowing(host,false); }
     }
-    rt.zombies.insert(eid, ZombieCache { stage, moon: moon_code, hp_bonus });
+    RUNTIME.lock().unwrap().zombies.insert(eid, ZombieCache { stage, moon: moon_code, hp_bonus });
 }
 
 impl ZombieApocalypse {
@@ -1938,19 +1767,30 @@ impl ZombieApocalypse {
             let uuid = p.uuid();
             let Some(living) = host.living(p.entity()) else { continue };
             let Some(key) = host.effect_key(INFECTION_ID) else { continue };
-            let Some(eff) = living.effect(host, key) else { continue };
+            let pending = RUNTIME.lock().unwrap().pending_infect.remove(&uuid);
+            if !survival_target(host, *p) {
+                RUNTIME.lock().unwrap().clear_infection(uuid);
+                continue;
+            }
+            if pending && living.effect(host, key).is_none() {
+                add_effect(host, living, INFECTION_ID, 3600, 0, true);
+            }
+            let Some(eff) = living.effect(host, key) else {
+                let mut rt = RUNTIME.lock().unwrap();
+                if rt.infected.contains(&uuid) { rt.clear_infection(uuid); }
+                continue;
+            };
+            RUNTIME.lock().unwrap().infected.insert(uuid);
             let rem = eff.duration;
-            if rem == 1800 {
+            if rem <= 1800 {
                 let first = RUNTIME.lock().unwrap().infection_warned.insert(uuid);
                 if first {
                     let lang = player_lang(uuid);
                     let _ = p.action_bar(host, Text::literal(infection_warning_text(&lang)));
                 }
             }
-            if rem < 1200 && rem > 1 && rem % 60 == 0 {
-                if living.used_item_hand(host).is_none() {
-                    let _ = p.entity().hurt(host, "minecraft:generic", 9.0, None, None);
-                }
+            if rem < 1200 && rem > 1 && rem % 100 == 0 {
+                let _ = p.entity().hurt(host, "minecraft:generic", 1.0, None, None);
             }
             if rem <= 1 {
                 self.outbreak(host, *p, living);
@@ -1959,63 +1799,19 @@ impl ZombieApocalypse {
     }
 
     fn outbreak(&self, host: &mut dyn ServerHost, player: PlayerRef, living: LivingRef) {
-        let Some(level) = player.level(host) else { return };
         let Some(pos) = player.entity().position(host) else { return };
         let dim = player
             .dimension(host)
             .map(|d| d.to_string())
             .unwrap_or_else(|| "minecraft:overworld".to_owned());
-        let day = level.day_time(host).map(day_from_time).unwrap_or(1);
         remove_effect(host, living, INFECTION_ID);
         {
             let mut rt = RUNTIME.lock().unwrap();
-            rt.infection_warned.remove(&player.uuid());
-        }
-        let spawn_kind = |host: &mut dyn ServerHost, kind: &str, count: i32| {
-            for _ in 0..count {
-                // 参考：player.pos + (random - 0.5) * 10，连续随机 ±5 格。
-                let dx = (rand_f64() - 0.5) * 10.0;
-                let dz = (rand_f64() - 0.5) * 10.0;
-                let at = [pos[0] + dx, pos[1], pos[2] + dz];
-                if let Some(id) = host.summon(&dim, kind, at, Compound::new()) {
-                    if let Some(e) = host.entity(id) {
-                        if let (Some(mob), Some(pl)) = (host.mob(e), host.living(player.entity())) {
-                            let _ = mob.set_target(host, Some(pl));
-                        }
-                    }
-                    if day >= 41 {
-                        if kind == "zombie_apocalypse:zombie_worms" {
-                            RUNTIME.lock().unwrap().zombie_worms_boost.insert(id);
-                            if let Some(e) = host.entity(id) {
-                                if let Some(l) = host.living(e) {
-                                    l.set_attribute_base(host, "minecraft:max_health", 15.0);
-                                    let _ = l.set_health(host, 15.0);
-                                }
-                            }
-                        } else {
-                            let stage = stage_for_day(day);
-                            if let Some(e) = host.entity(id) {
-                                if let Some(l) = host.living(e) {
-                                    let (hp, dmg, spd) = zombie_stats(stage, false, None);
-                                    l.set_attribute_base(host, "minecraft:max_health", hp + 20.0);
-                                    l.set_attribute_base(host, "minecraft:attack_damage", dmg);
-                                    l.set_attribute_base(host, "minecraft:movement_speed", spd);
-                                    let _ = l.set_health(host, (hp + 20.0) as f32);
-                                    RUNTIME.lock().unwrap().zombies.insert(id, ZombieCache {
-                                        stage,
-                                        moon: 0,
-                                        hp_bonus: 20.0,
-                                    });
-                                }
-                            }
-                        }
-                    }
-                }
+            rt.clear_infection(player.uuid());
+            if rt.outbreaks.len() < 32 {
+                rt.outbreaks.push_back(Outbreak { player: player.uuid(), level: dim, origin: pos, remaining: 25, attempts: 64 });
             }
-        };
-        spawn_kind(host, "zombie_apocalypse:zombie_001", 10);
-        spawn_kind(host, "zombie_apocalypse:zombie_002", 10);
-        spawn_kind(host, "zombie_apocalypse:zombie_worms", 5);
+        }
         let name = player.name(host).unwrap_or_else(|| "玩家".to_owned());
         for p in host.players().server_players() {
             let lang = player_lang(p.uuid());
@@ -2023,10 +1819,49 @@ impl ZombieApocalypse {
         }
     }
 
+    fn tick_outbreaks(&self, host: &mut dyn ServerHost) {
+        // At most two attempts across all players per tick, even on blocked terrain.
+        for _ in 0..2 {
+            let job = RUNTIME.lock().unwrap().outbreaks.pop_front();
+            let Some(mut job) = job else { break };
+            let Some(player) = host.player(job.player) else { continue };
+            if !survival_target(host, player) || !same_dimension(&player, host, &job.level) { continue; }
+            let Some(level) = player.level(host) else { continue };
+            let kind = match job.remaining {
+                1..=5 => "zombie_apocalypse:zombie_worms",
+                n if n % 2 == 0 => "zombie_apocalypse:zombie_001",
+                _ => "zombie_apocalypse:zombie_002",
+            };
+            let x = job.origin[0].floor() as i32 + rand_range(-5,5);
+            let z = job.origin[2].floor() as i32 + rand_range(-5,5);
+            let y = job.origin[1].floor() as i32;
+            let valid = level.is_loaded(host,[x,y,z]) && block_collides(host,level,[x,y-1,z])
+                && (0..=1).all(|dy| matches!(block_id(host,level,[x,y+dy,z]).as_deref(),
+                    Some("minecraft:air" | "minecraft:cave_air")));
+            if valid {
+                let at = [x as f64 + 0.5,y as f64,z as f64 + 0.5];
+                if let Some(id) = host.summon(&job.level,kind,at,Compound::new()) {
+                    job.remaining -= 1;
+                    if let Some(e) = host.entity(id) {
+                        if let (Some(mob), Some(target)) = (host.mob(e), host.living(player.entity())) {
+                            let _ = mob.set_target(host, Some(target));
+                        }
+                        if level.day_time(host).map(day_from_time).unwrap_or(1) >= 41 {
+                            let _ = e.add_tag(host, "za_outbreak_boost");
+                        }
+                    }
+                }
+            }
+            job.attempts -= 1;
+            if job.remaining > 0 && job.attempts > 0 { RUNTIME.lock().unwrap().outbreaks.push_back(job); }
+        }
+    }
+
     fn tick_pending_clones(&self, host: &mut dyn ServerHost) {
         let pending: Vec<(String, [f64; 3], SpawnReason)> = {
             let mut rt = RUNTIME.lock().unwrap();
-            std::mem::take(&mut rt.pending_clones)
+            let start = rt.pending_clones.len().saturating_sub(2);
+            rt.pending_clones.split_off(start)
         };
         if pending.is_empty() {
             return;
@@ -2035,6 +1870,7 @@ impl ZombieApocalypse {
             let Some(level) = host.level(&dim) else { continue };
             let Some(day_time) = level.day_time(host) else { continue };
             let day = day_from_time(day_time);
+            if day < 2 || !matches!(level.game_rule(host,"minecraft:spawn_mobs"),Ok(Some(GameRuleValue::Bool(true)))) { continue; }
             let stage = stage_for_day(day);
             let loops = if stage >= 5 { 2 } else { 1 };
             for _ in 0..loops {
@@ -2044,40 +1880,9 @@ impl ZombieApocalypse {
                 }
                 if rand_u32() % 3 == 0 {
                     let at = [pos[0] + (rand_f64() * 2.0 - 1.0), pos[1], pos[2] + (rand_f64() * 2.0 - 1.0)];
-                    if let Some(id) = host.summon(&dim, "zombie_apocalypse:zombie_worms", at, Compound::new()) {
-                        if stage >= 5 {
-                            RUNTIME.lock().unwrap().zombie_worms_boost.insert(id);
-                            if let Some(e) = host.entity(id) {
-                                if let Some(l) = host.living(e) {
-                                    l.set_attribute_base(host, "minecraft:max_health", 15.0);
-                                    let _ = l.set_health(host, 15.0);
-                                }
-                            }
-                        }
-                    }
+                    // Extra ordinary infected instead of hidden worms.
+                    let _ = host.summon(&dim, "zombie_apocalypse:zombie_worms", at, Compound::new());
                 }
-            }
-        }
-    }
-
-    fn alert_zombies(host: &mut dyn ServerHost, level: LevelRef, center: [f64; 3], radius: f64, shooter: LivingRef) {
-        if radius <= 0.0 {
-            return;
-        }
-        let min = [center[0] - radius, center[1] - radius, center[2] - radius];
-        let max = [center[0] + radius, center[1] + radius, center[2] + radius];
-        for e in level.entities_in(host, min, max).unwrap_or_default() {
-            let Some(kind) = entity_kind(host, e) else { continue };
-            if !is_zombie_kind(&kind) {
-                continue;
-            }
-            let Some(pos) = e.position(host) else { continue };
-            let d2 = (pos[0] - center[0]).powi(2) + (pos[1] - center[1]).powi(2) + (pos[2] - center[2]).powi(2);
-            if d2 > radius * radius {
-                continue;
-            }
-            if let Some(mob) = host.mob(e) {
-                let _ = mob.set_target(host, Some(shooter));
             }
         }
     }
@@ -2093,8 +1898,7 @@ impl ZombieApocalypse {
 
     fn tick_noise(&self, host: &mut dyn ServerHost, players: &[PlayerRef]) {
         for p in players {
-            let Some(level) = p.level(host) else { continue };
-            let Some(pp) = p.entity().position(host) else { continue };
+            if !survival_target(host, *p) { continue; }
             let using = host
                 .living(p.entity())
                 .and_then(|l| l.used_item_hand(host))
@@ -2102,15 +1906,14 @@ impl ZombieApocalypse {
             let sprinting = p.entity().is_sprinting(host).unwrap_or(false);
             if using || sprinting {
                 let radius = Self::noise_radius(host, *p);
-                if let Some(shooter) = host.living(p.entity()) {
-                    Self::alert_zombies(host, level, pp, radius, shooter);
-                }
+                awareness::noise(*p,host,radius);
             }
         }
         // 新出现的箭矢/三叉戟由玩家射出时，按射手噪音半径吸引附近丧尸
         let mut fresh: Vec<(u32, [f64; 3], PlayerRef)> = Vec::new();
         let mut current: HashSet<u32> = HashSet::new();
         for p in players {
+            if !survival_target(host,*p) || !same_dimension(p,host,"minecraft:overworld") { continue; }
             let Some(level) = p.level(host) else { continue };
             let Some(pp) = p.entity().position(host) else { continue };
             let min = [pp[0] - 40.0, pp[1] - 40.0, pp[2] - 40.0];
@@ -2121,116 +1924,66 @@ impl ZombieApocalypse {
                     continue;
                 }
                 let eid = e.id();
-                current.insert(eid);
+                if !current.insert(eid) { continue; }
                 if RUNTIME.lock().unwrap().seen_projectiles.contains(&eid) {
                     continue;
                 }
                 let Some(owner) = host.projectile(e).and_then(|proj| proj.owner(host)) else { continue };
                 let Some(shooter) = players.iter().find(|q| q.entity().id() == owner.id()) else { continue };
+                if !survival_target(host,*shooter) { continue; }
                 if let Some(pos) = shooter.entity().position(host) {
                     fresh.push((eid, pos, *shooter));
                 }
             }
         }
         RUNTIME.lock().unwrap().seen_projectiles = current;
-        for (_eid, pos, shooter) in fresh {
-            let Some(level) = shooter.level(host) else { continue };
-            let Some(living) = host.living(shooter.entity()) else { continue };
-            let radius = Self::noise_radius(host, shooter);
-            Self::alert_zombies(host, level, pos, radius, living);
-        }
-    }
-
-    fn tick_creepers(&self, host: &mut dyn ServerHost, players: &[PlayerRef]) {
-        let mut rt = RUNTIME.lock().unwrap();
-        for p in players {
-            let Some(level) = p.level(host) else { continue };
-            let Some(pp) = p.entity().position(host) else { continue };
-            let min = [pp[0] - 128.0, pp[1] - 64.0, pp[2] - 128.0];
-            let max = [pp[0] + 128.0, pp[1] + 64.0, pp[2] + 128.0];
-            for e in level.entities_in(host, min, max).unwrap_or_default() {
-                if entity_kind(host, e).as_deref() != Some("minecraft:creeper") {
-                    continue;
-                }
-                let eid = e.id();
-                if rt.creeper_adjusted.contains(&eid) {
-                    continue;
-                }
-                if let Some(living) = host.living(e) {
-                    if living.set_attribute_base(host, "minecraft:follow_range", 5.0) {
-                        rt.creeper_adjusted.insert(eid);
-                    }
-                }
-            }
+        for (_eid, _pos, shooter) in fresh {
+            awareness::noise(shooter,host,36.0);
         }
     }
 
     fn tick_zombies(&self, host: &mut dyn ServerHost, players: &[PlayerRef], now: u64) {
-        RUNTIME.lock().unwrap().zombie_ids.clear();
         let mut seen: HashSet<u32> = HashSet::new();
-        for p in players {
-            let Some(level) = p.level(host) else { continue };
-            let Some(dim_id) = p.dimension(host) else { continue };
-            let dim = dim_id.to_string();
-            let Some(pp) = p.entity().position(host) else { continue };
+        let targets: Vec<_> = players.iter().copied().filter(|p| survival_target(host, *p))
+            .filter_map(|p| Some((p, p.level(host)?, p.entity().position(host)?))).collect();
+        for &(_, level, pp) in &targets {
+            let Some(day_time) = level.day_time(host) else { continue };
+            let stage = stage_for_day(day_from_time(day_time));
+            let grief = stage >= 4 && mob_griefing(host, level);
             let min = [pp[0] - 28.0, pp[1] - 16.0, pp[2] - 28.0];
             let max = [pp[0] + 28.0, pp[1] + 16.0, pp[2] + 28.0];
             let Some(entities) = level.entities_in(host, min, max) else { continue };
             for e in entities {
-                if !seen.insert(e.id()) {
+                if !seen.insert(e.id()) || !RUNTIME.lock().unwrap().zombie_ids.contains(&e.id()) {
                     continue;
                 }
                 let Some(kind) = entity_kind(host, e) else { continue };
-                let worm = kind == "zombie_apocalypse:zombie_worms";
-                if !worm && !is_zombie_kind(&kind) {
+                if !is_zombie_kind(&kind) {
                     continue;
                 }
-                RUNTIME.lock().unwrap().zombie_ids.insert(e.id());
                 let Some(pos) = e.position(host) else { continue };
-                if worm {
-                    self.update_worm(host, e, pos, players, &dim, now);
-                    continue;
-                }
-                let Some(living) = host.living(e) else { continue };
-                let Some(day_time) = level.day_time(host) else { continue };
-                let day = day_from_time(day_time);
-                let stage = stage_for_day(day);
-                let seed = level.seed(host).unwrap_or(0);
-                let moon = moon_for_day(seed, day);
-                let moon_night = is_night(day_time) && moon.is_some();
-                {
-                    let mut rt = RUNTIME.lock().unwrap();
-                    update_zombie_attrs(host, e, living, &kind, stage, moon_night, moon, &mut rt);
-                }
-                if stage >= 2 {
-                    e.set_glowing(host, true);
-                }
-
-                // 寻找 16 格内最近玩家（同维度）
                 let mut nearest: Option<(f64, [f64; 3], PlayerRef)> = None;
-                for other in players {
-                    if !same_dimension(other, host, &dim) {
-                        continue;
-                    }
-                    let Some(op) = other.entity().position(host) else { continue };
+                for &(other, other_level, op) in &targets {
+                    if other_level != level { continue; }
                     let d2 = (op[0] - pos[0]).powi(2) + (op[1] - pos[1]).powi(2) + (op[2] - pos[2]).powi(2);
-                    if d2 <= 16.0 * 16.0 && nearest.as_ref().map(|n| d2 < n.0).unwrap_or(true) {
-                        nearest = Some((d2, op, *other));
+                    if d2 <= 16.0 * 16.0 && nearest.as_ref().is_none_or(|n| d2 < n.0) {
+                        nearest = Some((d2, op, other));
                     }
                 }
                 let Some((_d2, ppos, target_player)) = nearest else {
+                    RUNTIME.lock().unwrap().break_prog.remove(&e.id());
                     continue;
                 };
 
                 // 阶段 4+ 拆块
-                if stage >= 4 && mob_griefing(host, level) {
+                if grief {
                     self.zombie_break_block(host, level, e, pos, ppos, stage, now);
                 } else {
                     RUNTIME.lock().unwrap().break_prog.remove(&e.id());
                 }
 
-                // 参考给所有阶段丧尸无条件挂放圆石 AI（由目标高度差 >=2 触发）。
-                if ppos[1] - pos[1] >= 2.0 {
+                // 第六阶段开始垫方块。
+                if grief && stage >= 6 && ppos[1] - pos[1] >= 2.0 {
                     self.zombie_place_block(host, level, e, pos, ppos, now);
                 }
 
@@ -2241,86 +1994,10 @@ impl ZombieApocalypse {
 
                 // 锁定附近玩家（参考原版 AI 自动追击，这里轻量辅助）
                 if let (Some(mob), Some(living_target)) = (host.mob(e), host.living(target_player.entity())) {
-                    let _ = mob.set_target(host, Some(living_target));
+                    if !mob.target(host).is_some_and(|t| t.entity().is_alive(host).unwrap_or(false)) {
+                        let _ = mob.set_target(host, Some(living_target));
+                    }
                 }
-            }
-        }
-        // 清理不活跃实体的过期缓存
-        if seen.len() < RUNTIME.lock().unwrap().zombies.len() {
-            let rt = RUNTIME.lock().unwrap();
-            let keep: HashSet<u32> = rt.zombies.keys().copied().collect();
-            drop(rt);
-            if keep.len() > 512 {
-                // 保留所有；实体移除时会在下一次同 ID 复用时被 stage 比较覆盖
-            }
-        }
-    }
-
-    fn update_worm(&self, host: &mut dyn ServerHost, e: EntityRef, pos: [f64; 3], players: &[PlayerRef], dim: &str, now: u64) {
-        let mut nearest: Option<(f64, [f64; 3], PlayerRef)> = None;
-        for other in players {
-            if !same_dimension(other, host, dim) {
-                continue;
-            }
-            let Some(op) = other.entity().position(host) else { continue };
-            let d2 = (op[0] - pos[0]).powi(2) + (op[1] - pos[1]).powi(2) + (op[2] - pos[2]).powi(2);
-            if d2 <= 16.0 * 16.0 && nearest.as_ref().map(|n| d2 < n.0).unwrap_or(true) {
-                nearest = Some((d2, op, *other));
-            }
-        }
-        let mut rt = RUNTIME.lock().unwrap();
-        let st = rt.worms.entry(e.id()).or_default();
-        if let Some((d2, ppos, player)) = nearest {
-            if let (Some(mob), Some(pl)) = (host.mob(e), host.living(player.entity())) {
-                let _ = mob.set_target(host, Some(pl));
-            }
-            if !st.emerged {
-                if st.timer <= 0 {
-                    st.emerged = true;
-                    drop(rt);
-                    let _ = e.set_invisible(host, false);
-                    let _ = e.play_sound(host, "minecraft:entity.silverfish.ambient", 1.0, 1.0);
-                } else {
-                    st.timer -= 1;
-                }
-                return;
-            }
-            // 只在玩家背对时从 2 格内扑跳
-            if d2 < 4.0 && now >= st.pounce_cd {
-                let facing_away = player
-                    .entity()
-                    .rotation(host)
-                    .map(|r| {
-                        let yaw = (r[0] as f64).to_radians();
-                        let pitch = (r[1] as f64).to_radians();
-                        let look = [-yaw.sin() * pitch.cos(), -pitch.sin(), yaw.cos() * pitch.cos()];
-                        let dx = pos[0] - ppos[0];
-                        let dy = (pos[1] + 0.25) - (ppos[1] + 1.62);
-                        let dz = pos[2] - ppos[2];
-                        let len = (dx * dx + dy * dy + dz * dz).sqrt().max(1.0e-6);
-                        look[0] * dx / len + look[1] * dy / len + look[2] * dz / len
-                    })
-                    .unwrap_or(1.0);
-                if facing_away < 0.0 {
-                    let dx = ppos[0] - pos[0];
-                    let dz = ppos[2] - pos[2];
-                    let len = (dx * dx + dz * dz).sqrt().max(1.0e-6);
-                    st.pounce_cd = now.saturating_add(10);
-                    drop(rt);
-                    let _ = e.set_velocity(host, [dx / len * 0.4, 0.2, dz / len * 0.4]);
-                }
-            }
-        } else {
-            if let Some(mob) = host.mob(e) {
-                let _ = mob.set_target(host, None);
-            }
-            if st.emerged {
-                st.emerged = false;
-                st.timer = 20;
-                drop(rt);
-                let _ = e.set_invisible(host, true);
-            } else if st.timer > 0 {
-                st.timer -= 1;
             }
         }
     }
@@ -2349,37 +2026,44 @@ impl ZombieApocalypse {
         // 参考 findBlockingWallTowards：朝目标玩家方向找正前方 1 格的两格高墙。
         let dx = ppos[0].floor() as i32 - pos[0].floor() as i32;
         let dz = ppos[2].floor() as i32 - pos[2].floor() as i32;
-        let (sx, sz) = if dx.abs() > dz.abs() {
-            (if dx > 0 { 1 } else { -1 }, 0)
-        } else {
-            (0, if dz > 0 { 1 } else { -1 })
-        };
-        let base = [pos[0].floor() as i32 + sx, pos[1].floor() as i32, pos[2].floor() as i32 + sz];
-        let above = [base[0], base[1] + 1, base[2]];
-        if !is_true_wall(host, level, base) || !is_true_wall(host, level, above) {
-            RUNTIME.lock().unwrap().break_prog.remove(&entity.id());
-            return;
-        }
-        let cx = base[0] as f64 + 0.5;
-        let cy = base[1] as f64 + 0.5;
-        let cz = base[2] as f64 + 0.5;
-        let d2 = (cx - pos[0]).powi(2) + (cy - pos[1]).powi(2) + (cz - pos[2]).powi(2);
-        if d2 > 5.0 {
-            return;
-        }
-        let need = if stage >= 7 { 40 } else { 100 };
+        let foot = pos.map(|v| v.floor() as i32);
+        let mut dirs = [(dx.signum(),0),(0,dz.signum())];
+        if dz.abs() > dx.abs() { dirs.swap(0,1); }
+        let wall = dirs.into_iter().filter(|&(sx,sz)| sx != 0 || sz != 0).find_map(|(sx,sz)| {
+            let base = [foot[0]+sx,foot[1],foot[2]+sz];
+            let above = [base[0],base[1]+1,base[2]];
+            if !level.is_loaded(host,base) || !level.is_loaded(host,above) { return None; }
+            // A head-height overhang prevents passage too. After the bottom block
+            // is destroyed, finish the top one instead of leaving the path blocked.
+            let candidate = if is_true_wall(host,level,base) && block_collides(host,level,above) {
+                base
+            } else if !block_collides(host,level,base) && is_true_wall(host,level,above) {
+                above
+            } else { return None };
+            let state = level.block_state(host,candidate)?;
+            let d2: f64 = candidate.into_iter().zip(pos).map(|(b,p)|(b as f64+0.5-p).powi(2)).sum();
+            (d2 <= 5.0).then_some((candidate,state))
+        });
         let eid = entity.id();
+        let Some((at,state)) = wall else {
+            RUNTIME.lock().unwrap().break_prog.remove(&eid);
+            return;
+        };
+        let hardness = host.block_states().destroy_speed(state).unwrap_or(5.0);
+        let need = (if stage >= 7 { 40 } else { 100 }) + (hardness.clamp(0.0,5.0)*12.0) as i32;
         let done = {
             let mut rt = RUNTIME.lock().unwrap();
-            let entry = rt.break_prog.entry(eid).or_insert((base, 0));
-            if entry.0 != base {
-                *entry = (base, 0);
-            }
-            entry.1 += 1;
-            entry.1 >= need
+            let entry = rt.break_prog.entry(eid).or_insert((at,state,0));
+            if entry.0 != at || entry.1 != state { *entry = (at,state,0); }
+            entry.2 += 5;
+            entry.2 >= need
         };
         if done {
-            let _ = level.remove_block(host, base, false);
+            // Recheck the state before changing the world. Protected blocks and
+            // block entities are excluded by is_true_wall.
+            if level.block_state(host,at) == Some(state) && is_true_wall(host,level,at) {
+                let _ = level.destroy_block_with_entity(host,at,false,Some(entity),None,false);
+            }
             RUNTIME.lock().unwrap().break_prog.remove(&eid);
         }
     }
@@ -2393,9 +2077,6 @@ impl ZombieApocalypse {
         ppos: [f64; 3],
         now: u64,
     ) {
-        if !mob_griefing(host, level) {
-            return;
-        }
         if (ppos[0] - pos[0]).powi(2) + (ppos[1] - pos[1]).powi(2) + (ppos[2] - pos[2]).powi(2) > 12.0 * 12.0 {
             return;
         }
@@ -2406,12 +2087,22 @@ impl ZombieApocalypse {
         }
         let foot = [pos[0].floor() as i32, pos[1].floor() as i32, pos[2].floor() as i32];
         let below = [foot[0], foot[1] - 1, foot[2]];
-        if block_collides(host, level, foot) || !block_collides(host, level, below) {
+        if !entity.on_ground(host).unwrap_or(false)
+            || !level.is_loaded(host,foot)
+            || !matches!(block_id(host, level, foot).as_deref(), Some("minecraft:air" | "minecraft:cave_air"))
+            || block_collides(host, level, [foot[0],foot[1]+1,foot[2]])
+            || block_collides(host, level, [foot[0],foot[1]+2,foot[2]])
+            || !block_collides(host, level, below) {
             return;
         }
         let Some(cobble) = host.block_state_id("minecraft:cobblestone") else { return };
-        if level.set_block(host, foot, cobble, BlockUpdateFlags::NEIGHBORS | BlockUpdateFlags::CLIENTS).is_ok() {
-            let _ = entity.teleport_to(host, [pos[0], pos[1] + 1.0, pos[2]], None);
+        let Some(previous) = level.block_state(host,foot) else { return };
+        let flags = BlockUpdateFlags::NEIGHBORS | BlockUpdateFlags::CLIENTS;
+        if level.set_block(host, foot, cobble, flags).is_ok() {
+            if !entity.teleport_to(host, [pos[0], pos[1] + 1.0, pos[2]], None)
+                && level.block_state(host,foot) == Some(cobble) {
+                let _ = level.set_block(host,foot,previous,flags);
+            }
             RUNTIME.lock().unwrap().place_cd.insert(eid, now.saturating_add(60));
         }
     }
@@ -2440,20 +2131,18 @@ impl ZombieApocalypse {
         if block_collides(host, level, base)
             && block_collides(host, level, above)
             && !block_collides(host, level, above2)
+            && !block_collides(host, level, [above2[0],above2[1]+1,above2[2]])
+            && !block_collides(host, level, [base[0]-sx,base[1]+2,base[2]-sz])
         {
-            let _ = entity.set_velocity(host, [0.0, 0.65, 0.0]);
+            let _ = entity.set_velocity(host, [sx as f64 * 0.26, 0.76, sz as f64 * 0.26]);
             RUNTIME.lock().unwrap().jump_cd.insert(eid, now.saturating_add(20));
         }
     }
 
     fn tick_day_and_moon(&self, host: &mut dyn ServerHost, players: &[PlayerRef]) {
-        let Some(first) = players.first() else { return };
-        let Some(level) = first.level(host) else { return };
+        let Some(level) = host.level("minecraft:overworld") else { return };
         let Some(day_time) = level.day_time(host) else { return };
-        let is_overworld = first
-            .dimension(host)
-            .map(|d| d.to_string() == "minecraft:overworld")
-            .unwrap_or(false);
+        let is_overworld = players.iter().any(|p| same_dimension(p, host, "minecraft:overworld"));
         let day = day_from_time(day_time);
         let tod = tick_of_day(day_time);
         let seed = level.seed(host).unwrap_or(0);
@@ -2473,7 +2162,7 @@ impl ZombieApocalypse {
                         rt.last_day_announce = day;
                         need_daily = true;
                     }
-                    if rt.last_warn_night != day && moon_for_day(seed, day + 1).is_some() {
+                    if rt.last_warn_night != day && calculate_moon(seed, day + 1).is_some() {
                         rt.last_warn_night = day;
                         need_warn = true;
                     }
@@ -2508,7 +2197,7 @@ impl ZombieApocalypse {
                             if let Some(living) = host.living(p.entity()) {
                                 match m {
                                     Moon::Green => add_effect(host, living, "minecraft:luck", (24000 - tod as i32).max(1), 0, true),
-                                    Moon::Blue => add_effect(host, living, "minecraft:night_vision", 24000, 0, true),
+                                    Moon::Blue => add_effect(host, living, "minecraft:night_vision", (24000 - tod as i32).max(1), 0, true),
                                     _ => {}
                                 }
                             }
@@ -2553,138 +2242,4 @@ impl ZombieApocalypse {
         }
     }
 
-    fn tick_horde(&self, host: &mut dyn ServerHost, players: &[PlayerRef]) {
-        let Some(first) = players.first() else { return };
-        let Some(level) = first.level(host) else { return };
-        let Some(day_time) = level.day_time(host) else { return };
-        if !first.dimension(host).map(|d| d.to_string() == "minecraft:overworld").unwrap_or(false) {
-            return;
-        }
-        let day = day_from_time(day_time);
-        if day < 40 {
-            return;
-        }
-        let mut start_now = false;
-        let mut refill_due = false;
-        let mut announce: Vec<(Notice, bool, bool)> = Vec::new();
-        {
-            let mut rt = RUNTIME.lock().unwrap();
-            if !rt.horde.active {
-                if day == rt.horde.next_day - 1 && !rt.horde.warned && rt.last_day_horde_warn != day {
-                    rt.horde.warned = true;
-                    rt.last_day_horde_warn = day;
-                    announce.push((Notice::HordeWarn, true, true));
-                }
-                if day >= rt.horde.next_day {
-                    start_now = true;
-                }
-            } else {
-                rt.horde.timer -= 1;
-                rt.horde.ids.retain(|id| {
-                    host.entity(*id)
-                        .and_then(|e| host.living(e))
-                        .is_some()
-                });
-                if rt.horde.timer <= 0 || rt.horde.ids.len() < 15 {
-                    rt.horde.active = false;
-                    rt.horde.warned = false;
-                    rt.horde.ids.clear();
-                    announce.push((Notice::HordeRetreat, true, false));
-                } else {
-                    if rt.horde.timer % 200 == 0 {
-                        announce.push((Notice::HordeStatus(rt.horde.ids.len()), false, true));
-                    }
-                    if rt.horde.timer % 100 == 0 && rt.horde.ids.len() < 50 {
-                        refill_due = true;
-                    }
-                }
-            }
-        }
-        if start_now {
-            let target = 150 + rand_range(0, 150);
-            let next_day = day + 8 + rand_range(0, 4) as i64;
-            let mut ids: Vec<u32> = Vec::new();
-            for p in players {
-                if !same_dimension(p, host, "minecraft:overworld") {
-                    continue;
-                }
-                let Some(pp) = p.entity().position(host) else { continue };
-                let Some(pl) = p.level(host) else { continue };
-                let existing = pl
-                    .entities_in(
-                        host,
-                        [pp[0] - 150.0, pp[1] - 64.0, pp[2] - 150.0],
-                        [pp[0] + 150.0, pp[1] + 64.0, pp[2] + 150.0],
-                    )
-                    .unwrap_or_default();
-                let mut total_existing = 0i32;
-                let player_living = host.living(p.entity());
-                for e in existing {
-                    let Some(kind) = entity_kind(host, e) else { continue };
-                    if is_zombie_kind(&kind) || kind == "zombie_apocalypse:zombie_worms" {
-                        total_existing += 1;
-                        ids.push(e.id());
-                        if let (Some(mob), Some(pl)) = (host.mob(e), player_living) {
-                            let _ = mob.set_target(host, Some(pl));
-                        }
-                    }
-                }
-                let need = (target - total_existing).clamp(0, 300);
-                for _ in 0..need {
-                    let at = horde_ring_point(pp);
-                    let kind = pick_horde_kind();
-                    if let Some(id) = summon_horde_member(host, kind, at, player_living) {
-                        ids.push(id);
-                    }
-                }
-            }
-            {
-                let mut rt = RUNTIME.lock().unwrap();
-                rt.horde.active = true;
-                rt.horde.timer = 6000;
-                rt.horde.target = target;
-                rt.horde.ids = ids;
-                rt.horde.warned = true;
-                rt.horde.next_day = next_day;
-            }
-            announce.push((Notice::HordeStart, true, true));
-        } else if refill_due {
-            let mut added: Vec<u32> = Vec::new();
-            for p in players {
-                if !same_dimension(p, host, "minecraft:overworld") {
-                    continue;
-                }
-                if rand_f64() >= 0.4 {
-                    continue;
-                }
-                let Some(pp) = p.entity().position(host) else { continue };
-                let target_living = host.living(p.entity());
-                let count = 20 + (rand_u32() % 30) as i32;
-                for _ in 0..count {
-                    let at = horde_ring_point(pp);
-                    let kind = pick_horde_kind();
-                    if let Some(id) = summon_horde_member(host, kind, at, target_living) {
-                        added.push(id);
-                    }
-                }
-            }
-            if !added.is_empty() {
-                RUNTIME.lock().unwrap().horde.ids.extend(added);
-            }
-        }
-        for (notice, chat, bar) in announce {
-            for p in players {
-                let lang = player_lang(p.uuid());
-                let msg = notice_text(notice, &lang);
-                if chat {
-                    let _ = p.tell(host, Text::literal(msg.clone()));
-                }
-                if bar {
-                    let _ = p.action_bar(host, Text::literal(msg.clone()));
-                }
-            }
-        }
-    }
 }
-
-fn _keep_unused(_: Option<&[u8]>) {}
