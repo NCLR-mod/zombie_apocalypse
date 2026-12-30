@@ -1,0 +1,19 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "F",
+    "A"
+  ],
+  "key": {
+    "F": {
+      "item": "minecraft:flint"
+    },
+    "A": {
+      "item": "minecraft:arrow"
+    }
+  },
+  "result": {
+    "id": "zombie_apocalypse:rescue_bolt",
+    "count": 2
+  }
+}

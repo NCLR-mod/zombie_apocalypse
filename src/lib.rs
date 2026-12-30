@@ -11,6 +11,8 @@ mod rules;
 mod combat;
 mod atmosphere_rules;
 mod environment;
+mod weapon_rules;
+mod weapons;
 use rules::{short_kind, first_spawn_day, clone_rolls, scaled_health, horde_expired, INFECTION_HITS, INFECTION_TICKS, HORDE_TICKS, HORDE_SPAWN_BUDGET};
 use mod_api::{
     ActiveEffect, BlockEntityDrawContext, BuildCreativeModeTabContentsEvent, EntitySizeEvent, BlockEntityPart, BlockEntityTickEvent, BlockEntityTickReply, BlockEntityTicksEvent, BlockPart,
@@ -120,6 +122,8 @@ struct Runtime {
     brains: HashMap<u32, combat::Brain>,
     ai_pending: VecDeque<u32>,
     noise_until: HashMap<u128, u64>,
+    weapon_cooldowns: HashMap<u128,u64>,
+    weapon_noise_until: HashMap<u128,u64>,
     pending_guards: Vec<(u32,u128)>,
     infection_hits: HashMap<u128, u32>,
     infection_warned: HashSet<u128>,
@@ -163,6 +167,8 @@ impl Runtime {
             brains: HashMap::new(),
             ai_pending: VecDeque::new(),
             noise_until: HashMap::new(),
+            weapon_cooldowns: HashMap::new(),
+            weapon_noise_until: HashMap::new(),
             pending_guards: Vec::new(),
             infection_hits: HashMap::new(),
             infection_warned: HashSet::new(),
@@ -1347,6 +1353,8 @@ impl Hooks for ZombieApocalypse {
 
         let item = registrar.item_key("zombie_apocalypse:medicine_vials");
         registrar.item_part(item, VialPart);
+        let launcher=registrar.item_key(weapons::LAUNCHER);
+        registrar.item_part(launcher,weapons::LauncherPart);
 
         let med_kind = registrar.block_entity_type("medicine_table").blocks(&["medicine_table"]).build();
         registrar.block_entity_part(&med_kind, MedicineTablePart).expect("medicine table block entity");
@@ -1469,6 +1477,14 @@ impl Hooks for ZombieApocalypse {
         host: &mut dyn ClientHost,
         event: &mut BuildCreativeModeTabContentsEvent<'_>,
     ) {
+        if event.tab == "minecraft:combat" {
+            for id in [weapons::BLADE,weapons::LAUNCHER,weapons::AMMO] {
+                if !event.items.iter().any(|s| item_id(host,s)==id) {
+                    if let Some(stack)=item_stack(host,id) { event.items.push(stack); }
+                }
+            }
+            return;
+        }
         if event.tab != "minecraft:functional_blocks" {
             return;
         }
@@ -2152,6 +2168,8 @@ impl ZombieApocalypse {
         }
         let mut rt=RUNTIME.lock().unwrap();
         rt.noise_until.retain(|_,t|*t>=now);
+        rt.weapon_cooldowns.retain(|_,t|*t>now);
+        rt.weapon_noise_until.retain(|_,t|*t>=now);
         for uuid in noisy { rt.noise_until.insert(uuid,now.saturating_add(40)); }
     }
 

@@ -16,5 +16,8 @@
   "entity.zombie_apocalypse.zombie_002": "Zombie 002",
   "entity.zombie_apocalypse.zombie_003": "Zombie 003",
   "entity.zombie_apocalypse.zombie_004": "Zombie 004",
-  "effect.zombie_apocalypse.infection": "ติดเชื้อ"
+  "effect.zombie_apocalypse.infection": "ติดเชื้อ",
+  "item.zombie_apocalypse.patrol_blade": "ดาบลาดตระเวน",
+  "item.zombie_apocalypse.field_launcher": "เครื่องยิงฉุกเฉิน",
+  "item.zombie_apocalypse.rescue_bolt": "ลูกดอกฉุกเฉิน"
 }

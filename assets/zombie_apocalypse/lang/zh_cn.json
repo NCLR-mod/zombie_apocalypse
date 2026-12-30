@@ -16,5 +16,8 @@
   "entity.zombie_apocalypse.zombie_002": "丧尸002",
   "entity.zombie_apocalypse.zombie_003": "丧尸003",
   "entity.zombie_apocalypse.zombie_004": "丧尸004",
-  "effect.zombie_apocalypse.infection": "感染"
+  "effect.zombie_apocalypse.infection": "感染",
+  "item.zombie_apocalypse.patrol_blade": "巡防短刃",
+  "item.zombie_apocalypse.field_launcher": "应急发射器",
+  "item.zombie_apocalypse.rescue_bolt": "应急弹"
 }

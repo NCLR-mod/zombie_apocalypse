@@ -10,8 +10,23 @@
       "entries": [
         {
           "type": "minecraft:item",
+          "name": "zombie_apocalypse:rescue_bolt",
+          "weight": 8,
+          "functions": [
+            {
+              "function": "minecraft:set_count",
+              "count": {
+                "type": "minecraft:uniform",
+                "min": 3,
+                "max": 8
+              }
+            }
+          ]
+        },
+        {
+          "type": "minecraft:item",
           "name": "minecraft:arrow",
-          "weight": 12,
+          "weight": 8,
           "functions": [
             {
               "function": "minecraft:set_count",
@@ -99,8 +114,13 @@
       "entries": [
         {
           "type": "minecraft:item",
+          "name": "zombie_apocalypse:field_launcher",
+          "weight": 3
+        },
+        {
+          "type": "minecraft:item",
           "name": "minecraft:crossbow",
-          "weight": 5
+          "weight": 3
         },
         {
           "type": "minecraft:item",

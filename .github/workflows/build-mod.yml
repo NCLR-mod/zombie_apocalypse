@@ -2,7 +2,7 @@ name: build-mod
 
 on:
   push:
-    branches: [main, "codex/gameplay-041", "codex/gameplay-042", "codex/gameplay-043", "codex/gameplay-044"]
+    branches: [main, "codex/gameplay-041", "codex/gameplay-042", "codex/gameplay-043", "codex/gameplay-044", "codex/gameplay-045"]
   workflow_dispatch:
 
 permissions:
@@ -33,9 +33,13 @@ jobs:
           "$RUNNER_TEMP/za-rules-tests"
           rustc --edition=2024 --test src/atmosphere_rules.rs -o "$RUNNER_TEMP/za-atmosphere-tests"
           "$RUNNER_TEMP/za-atmosphere-tests"
+          rustc --edition=2024 --test src/weapon_rules.rs -o "$RUNNER_TEMP/za-weapon-tests"
+          "$RUNNER_TEMP/za-weapon-tests"
 
       - name: Validate native ruin templates and loot references
-        run: python3 tools/validate_ruins.py
+        run: |
+          python3 tools/validate_ruins.py
+          python3 tools/validate_weapons.py
 
       - name: Clone NCLR
         run: |

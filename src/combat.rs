@@ -60,13 +60,18 @@ struct Target {
     noise_range: f64,
 }
 fn players(host: &dyn ServerHost, all: &[PlayerRef], now: u64) -> Vec<Target> {
-    let noise = RUNTIME.lock().unwrap().noise_until.clone();
+    let (noise,loud) = {
+        let rt=RUNTIME.lock().unwrap();
+        (rt.noise_until.clone(),rt.weapon_noise_until.clone())
+    };
     all.iter().copied().filter_map(|p| {
         if !survival_target(host, p) { return None; }
         let e = p.entity();
         let pos = e.position(host)?;
         let eye = e.eye_position(host).unwrap_or([pos[0], pos[1] + 1.62, pos[2]]);
-        let noise_range = if noise.get(&p.uuid()).is_some_and(|t| *t >= now) {
+        let noise_range = if loud.get(&p.uuid()).is_some_and(|t|*t>=now) {
+            crate::weapon_rules::LOUD_RANGE
+        } else if noise.get(&p.uuid()).is_some_and(|t| *t >= now) {
             ZombieApocalypse::noise_radius(host, p)
         } else { 0. };
         Some(Target { player: p, level: p.level(host)?, uuid: p.uuid(), pos, eye, noise_range })
