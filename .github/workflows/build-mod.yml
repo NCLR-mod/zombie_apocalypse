@@ -56,8 +56,8 @@ jobs:
       - name: Clone NCLR
         run: |
           set -euxo pipefail
-          git clone --depth 1 --branch V2.3.3 https://github.com/NativeCraftLauncherRust/NCLR.git "$RUNNER_TEMP/NCLR"
-          test "$(git -C "$RUNNER_TEMP/NCLR" rev-parse HEAD)" = "a23c3412ca886a93da8d84fd76fb69b6138f1bbe"
+          git clone --depth 1 --branch V2.4.1 https://github.com/NativeCraftLauncherRust/NCLR.git "$RUNNER_TEMP/NCLR"
+          test "$(git -C "$RUNNER_TEMP/NCLR" rev-parse HEAD)" = "d60bdcfed094a11240c51a210af560978ebfb60f"
 
       - name: Prepare Horizon
         env:
