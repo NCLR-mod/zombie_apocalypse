@@ -19,5 +19,6 @@
   "effect.zombie_apocalypse.infection": "Infection",
   "item.zombie_apocalypse.patrol_blade": "Patrol Blade",
   "item.zombie_apocalypse.field_launcher": "Emergency Launcher",
-  "item.zombie_apocalypse.rescue_bolt": "Rescue Bolt"
+  "item.zombie_apocalypse.rescue_bolt": "Rescue Bolt",
+  "item.zombie_apocalypse.field_dressing": "Field Dressing"
 }

@@ -1,0 +1,22 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "PS",
+    "W "
+  ],
+  "key": {
+    "P": {
+      "item": "minecraft:paper"
+    },
+    "S": {
+      "item": "minecraft:string"
+    },
+    "W": {
+      "item": "zombie_apocalypse:medicine_vials_pure_water"
+    }
+  },
+  "result": {
+    "id": "zombie_apocalypse:field_dressing",
+    "count": 2
+  }
+}

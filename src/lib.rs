@@ -19,6 +19,8 @@ mod save_rules;
 mod persistence;
 mod patrol_rules;
 mod patrol;
+mod medical_rules;
+mod medical;
 use rules::{short_kind, first_spawn_day, clone_rolls, scaled_health, horde_expired, INFECTION_HITS, INFECTION_TICKS, HORDE_TICKS, HORDE_SPAWN_BUDGET};
 use mod_api::{
     ActiveEffect, BlockEntityDrawContext, BuildCreativeModeTabContentsEvent, EntitySizeEvent, BlockEntityPart, BlockEntityTickEvent, BlockEntityTickReply, BlockEntityTicksEvent, BlockPart,
@@ -148,6 +150,7 @@ struct Runtime {
     completed_camps: HashSet<[i32;2]>,
     camp_near_until: u64,
     supply_cooldowns: HashMap<u128,u64>,
+    dressing_cooldowns: HashMap<u128,u64>,
     pending_guards: Vec<(u32,u128)>,
     infection_hits: HashMap<u128, u32>,
     infection_warned: HashSet<u128>,
@@ -201,6 +204,7 @@ impl Runtime {
             completed_camps: HashSet::new(),
             camp_near_until: 0,
             supply_cooldowns: HashMap::new(),
+            dressing_cooldowns: HashMap::new(),
             pending_guards: Vec::new(),
             infection_hits: HashMap::new(),
             infection_warned: HashSet::new(),
@@ -296,9 +300,12 @@ fn is_monster_kind(kind: &str) -> bool {
     ) || kind.starts_with("zombie_apocalypse:zombie")
 }
 
-fn infection_remaining_secs(host: &dyn Host, p: PlayerRef) -> i32 {
-    host.living(p.entity()).and_then(|l| l.effect(host,host.effect_key(INFECTION_ID)?))
-        .map(|e| e.duration.max(0).saturating_add(19) / 20).unwrap_or(0)
+fn infection_hud_value(host: &dyn Host, p: PlayerRef) -> i32 {
+    let secs=host.living(p.entity()).and_then(|l| l.effect(host,host.effect_key(INFECTION_ID)?))
+        .map(|e| e.duration.max(0).saturating_add(19) / 20).unwrap_or(0);
+    let rt=RUNTIME.lock().unwrap();
+    medical_rules::hud_value(secs,rt.infection_hits.get(&p.uuid()).copied().unwrap_or(0),
+        rt.pending_infect.contains(&p.uuid()))
 }
 
 fn day_from_time(day_time: i64) -> i64 {
@@ -1407,6 +1414,8 @@ impl Hooks for ZombieApocalypse {
         registrar.item_part(item, VialPart);
         let launcher=registrar.item_key(weapons::LAUNCHER);
         registrar.item_part(launcher,weapons::LauncherPart);
+        let dressing=registrar.item_key(medical::DRESSING);
+        registrar.item_part(dressing,medical::DressingPart);
 
         let med_kind = registrar.block_entity_type("medicine_table").blocks(&["medicine_table"]).build();
         registrar.block_entity_part(&med_kind, MedicineTablePart).expect("medicine table block entity");
@@ -1530,7 +1539,7 @@ impl Hooks for ZombieApocalypse {
         event: &mut BuildCreativeModeTabContentsEvent<'_>,
     ) {
         if event.tab == "minecraft:combat" {
-            for id in [weapons::BLADE,weapons::LAUNCHER,weapons::AMMO] {
+            for id in [weapons::BLADE,weapons::LAUNCHER,weapons::AMMO,medical::DRESSING] {
                 if !event.items.iter().any(|s| item_id(host,s)==id) {
                     if let Some(stack)=item_stack(host,id) { event.items.push(stack); }
                 }
@@ -1935,6 +1944,11 @@ impl Hooks for ZombieApocalypse {
             let line = format!("感染倒计时 {} 秒 · 金苹果/抗生素可治愈", state.infected_secs);
             let w = event.batch.text_width(&line);
             event.batch.text(&line, [((width - w) / 2.0).floor().max(2.0), y], 0xFFFF_4040, true);
+        } else if state.infected_secs<0 {
+            let hits=state.infected_secs.saturating_abs().min(medical_rules::MAX_PARTIAL as i32);
+            let line=format!("感染风险 {hits}/5 · 敷料可降低风险");
+            let w=event.batch.text_width(&line);
+            event.batch.text(&line,[((width-w)/2.).floor().max(2.),y],0xFFFF_C050,true);
         }
     }
 }
@@ -2082,10 +2096,21 @@ impl ZombieApocalypse {
                     let _ = p.action_bar(host, Text::literal(infection_warning_text(&lang)));
                 }
             }
-            if rem < 1200 && rem > 1 && rem % 60 == 0 {
-                if living.used_item_hand(host).is_none() {
-                    let _ = p.entity().hurt(host, "minecraft:generic", 9.0, None, None);
+            // Progressive short symptoms leave existing potion effects intact.
+            // The visible countdown remains meaningful; holding use no longer
+            // provides immunity to infection. A cure stops further refreshes.
+            let now=SERVER_TICK.load(Ordering::Relaxed);
+            if now%20==0 {
+                for (on,id) in [(medical_rules::weakness(rem),"minecraft:weakness"),
+                    (medical_rules::slowness(rem),"minecraft:slowness")] {
+                    if on && !has_effect(host,living,id) {
+                        add_effect(host,living,id,medical_rules::SYMPTOM_TICKS,0,true);
+                    }
                 }
+            }
+            if now%medical_rules::PULSE_INTERVAL==0 && medical_rules::slowness(rem) {
+                let damage=medical_rules::pulse(rem,living.health(host).unwrap_or(0.),now);
+                if damage>0. {let _=p.entity().hurt(host,"minecraft:generic",damage,None,None);}
             }
             if rem <= 1 {
                 self.outbreak(host, *p, living);
@@ -2306,7 +2331,7 @@ impl ZombieApocalypse {
             for p in players {
                 if overworld_time.is_none() || !same_dimension(p,host,"minecraft:overworld") {
                     let mut hud=HudState::inactive();
-                    hud.infected_secs=infection_remaining_secs(host,*p);
+                    hud.infected_secs=infection_hud_value(host,*p);
                     let _ = token.send(host,*p,&hud);
                 }
             }
@@ -2322,17 +2347,19 @@ impl ZombieApocalypse {
 
         let mut announce: Vec<Notice> = Vec::new();
         if is_overworld {
-            // 每天开始时播报天数和舞台，并预警次日月亮
-            if tod < 20 {
+            // Observe the first active overworld tick of a new day, even after
+            // sleeping, a time jump or login after sunrise. High-water marks
+            // prevent replaying the same notice when time moves backwards.
+            if day>0 {
                 let mut need_daily = false;
                 let mut need_warn = false;
                 {
                     let mut rt = RUNTIME.lock().unwrap();
-                    if rt.last_day_announce != day {
+                    if rt.last_day_announce < day {
                         rt.last_day_announce = day;
                         need_daily = true;
                     }
-                    if rt.last_warn_night != day && moon_for_day(seed, day + 1).is_some() {
+                    if rt.last_warn_night < day && moon_for_day(seed, day + 1).is_some() {
                         rt.last_warn_night = day;
                         need_warn = true;
                     }
@@ -2350,7 +2377,7 @@ impl ZombieApocalypse {
             if tod >= 13000 {
                 let first_apply = {
                     let mut rt = RUNTIME.lock().unwrap();
-                    if rt.last_moon_apply != day {
+                    if rt.last_moon_apply < day {
                         rt.last_moon_apply = day;
                         true
                     } else {
@@ -2393,7 +2420,7 @@ impl ZombieApocalypse {
         if let Some(token) = token {
             for p in players {
                 if !same_dimension(p,host,"minecraft:overworld") { continue; }
-                let infected_secs = infection_remaining_secs(host,*p);
+                let infected_secs = infection_hud_value(host,*p);
                 let moon_name = today_moon.map(|m| m.name().to_owned()).unwrap_or_default();
                 let hud = HudState {
                     active: true,

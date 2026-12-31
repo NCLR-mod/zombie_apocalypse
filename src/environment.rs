@@ -56,10 +56,10 @@ pub(super) fn hud(host: &dyn ClientHost) -> Option<HudState> {
     let time=local_day_time(host);
     let current=HUD.lock().unwrap();
     let snapshot=current.as_ref().filter(|s| fresh(s))?;
-    // Outside the overworld keep the medical countdown, but not overworld events.
+    // Outside the overworld keep medical risk/countdown, but not overworld events.
     if snapshot.value.active {
         if time.is_none_or(|t|day_from_time(t)!=i64::from(snapshot.value.day)) { return None; }
-    } else if time.is_some() || snapshot.value.infected_secs<=0 {
+    } else if time.is_some() || snapshot.value.infected_secs==0 {
         return None;
     }
     Some(snapshot.value.clone())

@@ -19,5 +19,6 @@
   "effect.zombie_apocalypse.infection": "ติดเชื้อ",
   "item.zombie_apocalypse.patrol_blade": "ดาบลาดตระเวน",
   "item.zombie_apocalypse.field_launcher": "เครื่องยิงฉุกเฉิน",
-  "item.zombie_apocalypse.rescue_bolt": "ลูกดอกฉุกเฉิน"
+  "item.zombie_apocalypse.rescue_bolt": "ลูกดอกฉุกเฉิน",
+  "item.zombie_apocalypse.field_dressing": "ผ้าปิดแผลฉุกเฉิน"
 }
