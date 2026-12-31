@@ -553,7 +553,7 @@ pub(crate) fn tick(host: &mut dyn ServerHost, all: &[PlayerRef], now: u64) {
         let expired:HashSet<_>=ids.into_iter().filter(|id|!host.entity(*id).is_some_and(|e|e.is_alive(host)==Some(true))).collect();
         let mut rt=RUNTIME.lock().unwrap();
         rt.zombies.retain(|id,_|!expired.contains(id));rt.worms.retain(|id,_|!expired.contains(id));
-        rt.zombie_worms_boost.retain(|id|!expired.contains(id));rt.creeper_adjusted.retain(|id,_|!expired.contains(id));
+        rt.creeper_adjusted.retain(|id,_|!expired.contains(id));
         rt.noise_until.retain(|_,t|*t>=now);
     }
 }

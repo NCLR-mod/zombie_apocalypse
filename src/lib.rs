@@ -21,6 +21,8 @@ mod patrol_rules;
 mod patrol;
 mod medical_rules;
 mod medical;
+mod spawn_rules;
+mod spawn_jobs;
 use rules::{short_kind, first_spawn_day, clone_rolls, scaled_health, horde_expired, INFECTION_HITS, INFECTION_TICKS, HORDE_TICKS, HORDE_SPAWN_BUDGET};
 use mod_api::{
     ActiveEffect, BlockEntityDrawContext, BuildCreativeModeTabContentsEvent, EntitySizeEvent, BlockEntityPart, BlockEntityTickEvent, BlockEntityTickReply, BlockEntityTicksEvent, BlockPart,
@@ -154,8 +156,7 @@ struct Runtime {
     pending_guards: Vec<(u32,u128)>,
     infection_hits: HashMap<u128, u32>,
     infection_warned: HashSet<u128>,
-    zombie_worms_boost: HashSet<u32>,
-    pending_clones: Vec<(String, [f64; 3], SpawnReason)>,
+    spawn_work: spawn_jobs::SpawnWork,
     seen_projectiles: HashSet<u32>,
     player_entities: HashMap<u32, u128>,
     zombie_ids: HashSet<u32>,
@@ -208,8 +209,7 @@ impl Runtime {
             pending_guards: Vec::new(),
             infection_hits: HashMap::new(),
             infection_warned: HashSet::new(),
-            zombie_worms_boost: HashSet::new(),
-            pending_clones: Vec::new(),
+            spawn_work: spawn_jobs::SpawnWork::default(),
             seen_projectiles: HashSet::new(),
             player_entities: HashMap::new(),
             zombie_ids: HashSet::new(),
@@ -538,11 +538,11 @@ fn infection_warning_text(lang: &str) -> &'static str {
     }
 }
 
-fn infection_spawned_text(lang: &str, name: &str) -> String {
-    match lang {
-        "zh" => format!("感染爆发了！丧尸从 {} 体内钻出！", name),
-        "th" => "§c§lการติดเชื้อระเบิด! ซอมบี้ถือกำเนิดจากร่างกายของคุณ!".to_owned(),
-        _ => format!("§c§lThe infection erupted! Zombies burst from {}'s body!", name),
+fn infection_spawned_text(lang:&str,name:&str,count:usize)->String {
+    match lang{
+        "zh"=>format!("感染失控！{name} 附近可能陆续出现最多 {count} 只感染者，请注意防御！"),
+        "th"=>format!("การติดเชื้อควบคุมไม่ได้! อาจมีผู้ติดเชื้อสูงสุด {count} ตัวใกล้ {name}"),
+        _=>format!("Infection outbreak near {name}! Up to {count} infected may arrive. Stay alert."),
     }
 }
 
@@ -1645,10 +1645,7 @@ impl Hooks for ZombieApocalypse {
         if !is_zombie_kind(event.kind) {
             return Flow::Continue;
         }
-        let mut rt = RUNTIME.lock().unwrap();
-        if rt.pending_clones.len() < 64 {
-            rt.pending_clones.push((event.dimension.to_owned(), event.pos, event.reason));
-        }
+        spawn_jobs::enqueue_clone(&event.dimension,event.pos,SERVER_TICK.load(Ordering::Relaxed));
         Flow::Continue
     }
 
@@ -1871,7 +1868,7 @@ impl Hooks for ZombieApocalypse {
         }
         broadcast_swings(host, &players);
         self.tick_infection(host, &players);
-        self.tick_pending_clones(host);
+        spawn_jobs::tick(host,now);
         if now % 5 == 0 {
             self.tick_noise(host, &players);
         }
@@ -2028,9 +2025,9 @@ fn update_zombie_attrs(
     let moon_code = if moon_night { moon.map(Moon::code).unwrap_or(0) } else { 0 };
     let eid = entity.id();
     let uuid = entity.uuid(host);
-    let (old,boosted) = {
+    let old = {
         let rt=RUNTIME.lock().unwrap();
-        (rt.zombies.get(&eid).filter(|c|c.uuid==uuid).cloned(),rt.zombie_worms_boost.contains(&eid))
+        rt.zombies.get(&eid).filter(|c|c.uuid==uuid).cloned()
     };
     if old.as_ref().is_some_and(|c|c.stage==stage&&c.moon==moon_code) { return; }
     let Some(current)=living.health(host).filter(|hp|*hp>0.) else { return };
@@ -2039,7 +2036,7 @@ fn update_zombie_attrs(
     if hp_bonus==0. {
         let tags=entity.tags(host).unwrap_or_default();
         if kind=="zombie_apocalypse:zombie_worms" {
-            if boosted || tags.iter().any(|t|t=="za_worm_boost_v1"){hp_bonus=9.;}
+            if tags.iter().any(|t|t=="za_worm_boost_v1"){hp_bonus=9.;}
         } else if tags.iter().any(|t|t=="za_outbreak_boost_v1"){hp_bonus=20.;}
     }
     let (hp,dmg,spd,follow)=if kind=="zombie_apocalypse:zombie_worms" {
@@ -2131,104 +2128,12 @@ impl ZombieApocalypse {
             let mut rt = RUNTIME.lock().unwrap();
             rt.clear_infection(player.uuid());
         }
-        let spawn_kind = |host: &mut dyn ServerHost, kind: &str, count: i32| {
-            for _ in 0..count {
-                // 参考：player.pos + (random - 0.5) * 10，连续随机 ±5 格。
-                let dx = (rand_f64() - 0.5) * 10.0;
-                let dz = (rand_f64() - 0.5) * 10.0;
-                let at = [pos[0] + dx, pos[1], pos[2] + dz];
-                let Some(at) = safe_spawn_at(host, level, at) else { continue };
-                if let Some(id) = host.summon(&dim, kind, at, Compound::new()) {
-                    if let Some(e) = host.entity(id) {
-                        if let (Some(mob), Some(pl)) = (host.mob(e), host.living(player.entity())) {
-                            let _ = mob.set_target(host, Some(pl));
-                        }
-                    }
-                    if day >= 41 {
-                        if kind == "zombie_apocalypse:zombie_worms" {
-                            RUNTIME.lock().unwrap().zombie_worms_boost.insert(id);
-                            if let Some(e) = host.entity(id) {
-                                let _=e.add_tag(host,"za_worm_boost_v1");
-                                if let Some(l) = host.living(e) {
-                                    l.set_attribute_base(host, "minecraft:max_health", 15.0);
-                                    let _ = l.set_health(host, 15.0);
-                                }
-                            }
-                        } else {
-                            let stage = stage_for_day(day);
-                            if let Some(e) = host.entity(id) {
-                                let _=e.add_tag(host,"za_outbreak_boost_v1");
-                                if let Some(l) = host.living(e) {
-                                    let (hp, dmg, spd) = zombie_stats(stage, false, None);
-                                    l.set_attribute_base(host, "minecraft:max_health", hp + 20.0);
-                                    l.set_attribute_base(host, "minecraft:attack_damage", dmg);
-                                    l.set_attribute_base(host, "minecraft:movement_speed", spd);
-                                    let _ = l.set_health(host, (hp + 20.0) as f32);
-                                    l.set_attribute_base(host,"minecraft:follow_range",rules::follow_range(stage));
-                                    if stage>=2 { let _=e.set_glowing(host,true); }
-                                    let uuid=e.uuid(host);
-                                    RUNTIME.lock().unwrap().zombies.insert(id, ZombieCache {
-                                        stage,
-                                        moon: 0,
-                                        hp_bonus: 20.0,
-                                        uuid,
-                                    });
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        };
-        spawn_kind(host, "zombie_apocalypse:zombie_001", 10);
-        spawn_kind(host, "zombie_apocalypse:zombie_002", 10);
-        spawn_kind(host, "zombie_apocalypse:zombie_worms", 5);
-        let name = player.name(host).unwrap_or_else(|| "玩家".to_owned());
-        for p in host.players().server_players() {
-            let lang = player_lang(p.uuid());
-            let _ = p.tell(host, Text::literal(infection_spawned_text(&lang, &name)));
-        }
-    }
-
-    fn tick_pending_clones(&self, host: &mut dyn ServerHost) {
-        let pending: Vec<(String, [f64; 3], SpawnReason)> = {
-            let mut rt = RUNTIME.lock().unwrap();
-            let budget = rt.pending_clones.len().min(8);
-            rt.pending_clones.drain(..budget).collect()
-        };
-        if pending.is_empty() {
-            return;
-        }
-        for (dim, pos, _reason) in pending {
-            let Some(level) = host.level(&dim) else { continue };
-            let Some(day_time) = level.day_time(host) else { continue };
-            let day = day_from_time(day_time);
-            let stage = stage_for_day(day);
-            let loops = clone_rolls(stage);
-            for _ in 0..loops {
-                if rand_f64() < 0.15 {
-                    let at = [pos[0] + (rand_f64() - 0.5) * 2.0, pos[1], pos[2] + (rand_f64() - 0.5) * 2.0];
-                    if let Some(at) = safe_spawn_at(host, level, at) {
-                        let _ = host.summon(&dim, "minecraft:zombie", at, Compound::new());
-                    }
-                }
-                if rand_u32() % 3 == 0 {
-                    let at = [pos[0] + (rand_f64() * 2.0 - 1.0), pos[1], pos[2] + (rand_f64() * 2.0 - 1.0)];
-                    let Some(at) = safe_spawn_at(host, level, at) else { continue };
-                    if let Some(id) = host.summon(&dim, "zombie_apocalypse:zombie_worms", at, Compound::new()) {
-                        if stage >= 5 {
-                            RUNTIME.lock().unwrap().zombie_worms_boost.insert(id);
-                            if let Some(e) = host.entity(id) {
-                                let _=e.add_tag(host,"za_worm_boost_v1");
-                                if let Some(l) = host.living(e) {
-                                    l.set_attribute_base(host, "minecraft:max_health", 15.0);
-                                    let _ = l.set_health(host, 15.0);
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+        let count=spawn_jobs::enqueue_outbreak(&dim,pos,day,player.uuid(),SERVER_TICK.load(Ordering::Relaxed));
+        let _=persistence::checkpoint(host,false);
+        let name=player.name(host).unwrap_or_else(||"玩家".to_owned());
+        for p in host.players().server_players(){
+            let lang=player_lang(p.uuid());
+            let _=p.tell(host,Text::literal(infection_spawned_text(&lang,&name,count)));
         }
     }
 

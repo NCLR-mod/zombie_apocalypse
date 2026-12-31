@@ -2,7 +2,7 @@ name: build-mod
 
 on:
   push:
-    branches: [main, "codex/gameplay-041", "codex/gameplay-042", "codex/gameplay-043", "codex/gameplay-044", "codex/gameplay-045", "codex/gameplay-046", "codex/gameplay-047", "codex/gameplay-048", "codex/gameplay-049", "codex/gameplay-050"]
+    branches: [main, "codex/gameplay-041", "codex/gameplay-042", "codex/gameplay-043", "codex/gameplay-044", "codex/gameplay-045", "codex/gameplay-046", "codex/gameplay-047", "codex/gameplay-048", "codex/gameplay-049", "codex/gameplay-050", "codex/gameplay-051"]
   workflow_dispatch:
 
 permissions:
@@ -43,6 +43,8 @@ jobs:
           "$RUNNER_TEMP/za-patrol-tests"
           rustc --edition=2024 --test src/medical_rules.rs -o "$RUNNER_TEMP/za-medical-tests"
           "$RUNNER_TEMP/za-medical-tests"
+          rustc --edition=2024 --test src/spawn_rules.rs -o "$RUNNER_TEMP/za-spawn-tests"
+          "$RUNNER_TEMP/za-spawn-tests"
 
       - name: Validate native ruin templates and loot references
         run: |
