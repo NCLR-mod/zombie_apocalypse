@@ -48,6 +48,7 @@ jobs:
 
       - name: Validate native ruin templates and loot references
         run: |
+          python3 tools/validate_version.py
           python3 tools/validate_ruins.py
           python3 tools/validate_weapons.py
           python3 tools/validate_medical.py
