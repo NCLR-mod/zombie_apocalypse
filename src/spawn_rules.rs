@@ -7,6 +7,10 @@ pub const EXTRA_BUDGET:usize=6;
 pub const REQUEST_LIFETIME:u64=40;
 pub const NATURAL_LIFETIME:u64=80;
 pub const OUTBREAK_LIFETIME:u64=120;
+pub const OUTBREAK_REENTRY_TICKS:u64=200;
+pub fn can_issue_outbreak(now:u64,previous:Option<u64>)->bool{
+    previous.is_none_or(|tick|now.saturating_sub(tick)>=OUTBREAK_REENTRY_TICKS)
+}
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum Kind { Zombie, Infected1, Infected2, Worm }
@@ -62,6 +66,13 @@ mod tests{
         }}
         assert_eq!(split(50,50),(4,2));
         assert_eq!(split(0,50),(0,6));assert_eq!(split(50,0),(6,0));
+    }
+    #[test]fn expiry_callback_cannot_repeat_a_burst(){
+        assert!(can_issue_outbreak(1,None));
+        assert!(!can_issue_outbreak(100,Some(100)));
+        assert!(!can_issue_outbreak(299,Some(100)));
+        assert!(can_issue_outbreak(300,Some(100)));
+        assert!(!can_issue_outbreak(99,Some(100)));
     }
     #[test]fn boost_is_native_tag_and_kind_specific(){
         assert_eq!(Kind::Worm.boost_tag(true),Some("za_worm_boost_v1"));

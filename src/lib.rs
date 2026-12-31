@@ -2128,7 +2128,7 @@ impl ZombieApocalypse {
             let mut rt = RUNTIME.lock().unwrap();
             rt.clear_infection(player.uuid());
         }
-        let count=spawn_jobs::enqueue_outbreak(&dim,pos,day,player.uuid(),SERVER_TICK.load(Ordering::Relaxed));
+        let Some(count)=spawn_jobs::enqueue_outbreak(&dim,pos,day,player.uuid(),SERVER_TICK.load(Ordering::Relaxed)) else{return};
         let _=persistence::checkpoint(host,false);
         let name=player.name(host).unwrap_or_else(||"玩家".to_owned());
         for p in host.players().server_players(){

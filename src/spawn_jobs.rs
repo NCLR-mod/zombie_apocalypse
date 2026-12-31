@@ -2,7 +2,7 @@
 //! artificially loaded chunks. Work is dropped conservatively on world exit.
 use mod_api::*;
 use horizon_core::nbt::Compound;
-use std::collections::VecDeque;
+use std::collections::{HashMap,VecDeque};
 use crate::{RUNTIME,day_from_time,stage_for_day,rand_f64,rand_u32,clone_rolls,safe_spawn_at,
     update_zombie_attrs,moon_for_day,is_night,same_dimension,survival_target,spawn_rules as rules};
 use rules::Kind;
@@ -17,6 +17,7 @@ pub(super) struct SpawnWork {
     requests:VecDeque<Request>,
     natural:VecDeque<Task>,
     outbreak:VecDeque<Task>,
+    last_burst:HashMap<u128,u64>,
 }
 
 pub(super) fn enqueue_clone(dim:&str,center:[f64;3],now:u64){
@@ -26,17 +27,23 @@ pub(super) fn enqueue_clone(dim:&str,center:[f64;3],now:u64){
         rt.spawn_work.requests.push_back(Request{dim:dim.to_owned(),center,expires:now.saturating_add(rules::REQUEST_LIFETIME)});
     }
 }
-pub(super) fn enqueue_outbreak(dim:&str,center:[f64;3],day:i64,player:u128,now:u64)->usize{
-    if !center.iter().all(|v|v.is_finite()){return 0}
+pub(super) fn enqueue_outbreak(dim:&str,center:[f64;3],day:i64,player:u128,now:u64)->Option<usize>{
+    if !center.iter().all(|v|v.is_finite()){return None}
     let mut rt=RUNTIME.lock().unwrap();
-    let q=&mut rt.spawn_work.outbreak;
+    let work=&mut rt.spawn_work;
+    work.last_burst.retain(|_,tick|!rules::can_issue_outbreak(now,Some(*tick)));
+    if !rules::can_issue_outbreak(now,work.last_burst.get(&player).copied()){return None}
+    // Guard a native effect-removal callback that may briefly report the same
+    // expired effect again. Never issue the same player's batch twice.
+    work.last_burst.insert(player,now);
+    let q=&mut work.outbreak;
     q.retain(|t|t.expires>=now);
     let n=rules::OUTBREAK_CAP.saturating_sub(q.len()).min(25);
     for kind in rules::outbreak_kinds().into_iter().take(n){
         q.push_back(Task{dim:dim.to_owned(),center,kind,strong:day>=41,target:Some(player),
             radius:5.,expires:now.saturating_add(rules::OUTBREAK_LIFETIME)});
     }
-    n
+    Some(n)
 }
 fn expand_requests(host:&dyn ServerHost,now:u64){
     let requests:Vec<Request>={
@@ -114,6 +121,7 @@ pub(super) fn tick(host:&mut dyn ServerHost,now:u64){
         let mut rt=RUNTIME.lock().unwrap();
         let work=&mut rt.spawn_work;
         work.outbreak.retain(|t|t.expires>=now);
+        if now%200==0{work.last_burst.retain(|_,tick|!rules::can_issue_outbreak(now,Some(*tick)));}
         let (a,b)=rules::split(work.outbreak.len(),work.natural.len());
         let mut out:Vec<_>=work.outbreak.drain(..a).collect();
         out.extend(work.natural.drain(..b));

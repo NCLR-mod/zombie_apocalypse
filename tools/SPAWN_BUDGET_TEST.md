@@ -21,6 +21,7 @@ The ordinary natural population is not deleted or suppressed by the queue.
   still guard cached attributes. Outbreak messages now say infected appear
   nearby, rather than graphic horror descriptions.
 - Cure/expiry state is checkpointed immediately on outbreak scheduling. The
+  repeated native expiry callbacks are suppressed for ten seconds per player. The
   short-lived pending work is intentionally not persisted: leaving the world
   may skip remaining extras, but will not replay an outbreak from a work queue.
 
