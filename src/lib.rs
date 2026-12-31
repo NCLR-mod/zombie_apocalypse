@@ -17,6 +17,8 @@ mod survivor_rules;
 mod survivors;
 mod save_rules;
 mod persistence;
+mod patrol_rules;
+mod patrol;
 use rules::{short_kind, first_spawn_day, clone_rolls, scaled_health, horde_expired, INFECTION_HITS, INFECTION_TICKS, HORDE_TICKS, HORDE_SPAWN_BUDGET};
 use mod_api::{
     ActiveEffect, BlockEntityDrawContext, BuildCreativeModeTabContentsEvent, EntitySizeEvent, BlockEntityPart, BlockEntityTickEvent, BlockEntityTickReply, BlockEntityTicksEvent, BlockPart,
@@ -136,6 +138,7 @@ struct Runtime {
     last_moon_apply: i64,
     last_day_horde_warn: i64,
     horde: Horde,
+    patrol: patrol::PatrolRuntime,
     zombies: HashMap<u32, ZombieCache>,
     brains: HashMap<u32, combat::Brain>,
     ai_pending: VecDeque<u32>,
@@ -188,6 +191,7 @@ impl Runtime {
             last_moon_apply: 0,
             last_day_horde_warn: 0,
             horde: Horde::new(),
+            patrol: patrol::PatrolRuntime::default(),
             zombies: HashMap::new(),
             brains: HashMap::new(),
             ai_pending: VecDeque::new(),
@@ -1668,6 +1672,7 @@ impl Hooks for ZombieApocalypse {
     }
 
     fn living_drops(&self, host: &mut dyn ServerHost, event: &mut LivingDropsEvent<'_>) -> Flow {
+        patrol::reward(host,event);
         if !is_custom_kind(event.kind) {
             return Flow::Continue;
         }
@@ -1867,6 +1872,7 @@ impl Hooks for ZombieApocalypse {
         if now%20==0 { self.tick_day_and_moon(host,&players); }
         // 参考 HordeManager 挂在世界 tick 上，每 tick 更新计时、存活数与补刷。
         self.tick_horde(host, &players);
+        patrol::tick(host,&players,now);
         if now%100==0 { let _=persistence::checkpoint(host,false); }
     }
 

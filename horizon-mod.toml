@@ -1,6 +1,6 @@
 id = "zombie_apocalypse"
 name = "惊变一百天"
-version = "0.4.8"
+version = "0.4.9"
 description = "惊变一百天：按原版 Zombie Apocalypses 1.3.11 移植。丧尸随天数进化，持械战斗与障碍追击，四色月夜、动态末日雾气、尸潮、感染及废弃街区、物资站、应急装备及幸存者营地，事件进度按世界保存；可用金苹果或抗生素治愈。"
 authors = ["NCLR community"]
 credits = "玩法与美术按 Zombie Apocalypses 1.3.11（作者 NonKungCh，MIT）移植。"
