@@ -1,0 +1,14 @@
+{
+  "structures": [
+    {
+      "structure": "zombie_apocalypse:city_avenue",
+      "weight": 1
+    }
+  ],
+  "placement": {
+    "type": "minecraft:random_spread",
+    "spacing": 38,
+    "separation": 16,
+    "salt": 4271105
+  }
+}

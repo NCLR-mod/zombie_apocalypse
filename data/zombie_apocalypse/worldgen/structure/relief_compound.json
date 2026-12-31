@@ -1,0 +1,22 @@
+{
+  "type": "minecraft:jigsaw",
+  "biomes": "#zombie_apocalypse:has_ruins",
+  "step": "surface_structures",
+  "spawn_overrides": {},
+  "terrain_adaptation": "beard_box",
+  "start_pool": "zombie_apocalypse:relief_compound",
+  "size": 0,
+  "start_height": {
+    "absolute": 0
+  },
+  "project_start_to_heightmap": "WORLD_SURFACE_WG",
+  "max_distance_from_center": 64,
+  "use_expansion_hack": false,
+  "horizon:start_checks": {
+    "liquid": "top",
+    "terrain_radius": 3,
+    "terrain_range": 7,
+    "min_y": 60,
+    "max_y": 130
+  }
+}

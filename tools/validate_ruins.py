@@ -1,5 +1,5 @@
 """Independent bounded NBT decoder and compatibility checks for ruined structures."""
-from collections import Counter
+from collections import Counter, deque
 from io import BytesIO
 from pathlib import Path
 import gzip
@@ -7,6 +7,50 @@ import json
 import struct
 
 ROOT=Path(__file__).resolve().parents[1]/'data'/'zombie_apocalypse'
+LARGE={
+    'city_avenue':(46,14,46,16000,16,16),
+    'county_hospital':(42,14,38,14000,11,8),
+    'relief_compound':(44,10,38,8000,12,4),
+}
+AIR='minecraft:air'
+
+def walkable_approaches(positions,sz,caches,path):
+    """Independently flood-fill two-block clearance from the public road.
+
+    A one-block height transition models walking stairs or an ordinary jump.
+    Explicit air and support are required: never assume a missing NBT cell
+    above a floor is clear. Native collision and engine terrain adaptation
+    still need a real-worldgen test.
+    """
+    w,h,d=sz
+    def walkable(pos):
+        x,y,z=pos
+        if not (0<=x<w and 1<=y<h-1 and 0<=z<d):
+            return False
+        return (positions.get(pos)==AIR and positions.get((x,y+1,z))==AIR
+            and positions.get((x,y-1,z)) not in (None,AIR,'minecraft:iron_bars',
+                'minecraft:cobblestone_wall','minecraft:chest'))
+    starts=[(w//2,1,0),(w//2,1,d-1)]
+    reached={p for p in starts if walkable(p)}
+    assert reached,('no road entrance',path)
+    queue=deque(reached)
+    for_pop=[(1,0),(-1,0),(0,1),(0,-1)]
+    while queue:
+        x,y,z=queue.popleft()
+        for dx,dz in for_pop:
+            for dy in (0,1,-1):
+                p=(x+dx,y+dy,z+dz)
+                if p not in reached and walkable(p):
+                    reached.add(p)
+                    queue.append(p)
+    inaccessible=[]
+    for (x,y,z),facing,_ in caches:
+        dx,dz={'north':(0,-1),'south':(0,1),'east':(1,0),'west':(-1,0)}[facing]
+        if (x+dx,y,z+dz) not in reached:
+            inaccessible.append((x,y,z,facing))
+    assert not inaccessible,('unreachable from public road',path,inaccessible)
+    print('  road-to-cache connectivity:',len(reached),'walkable cells')
+
 
 
 def exact(f,n):
@@ -63,7 +107,11 @@ def inspect_template(path):
     nbt=val(f,10)
     assert f.read()==b'' and nbt['DataVersion']==5023 and nbt['entities']==[]
     sz=nbt['size']
-    assert len(sz)==3 and all(0<x<=32 for x in sz)
+    assert len(sz)==3 and all(0<x<=48 for x in sz)
+    if path.stem in LARGE:
+        assert tuple(sz)==LARGE[path.stem][:3]
+    else:
+        assert all(0<x<=32 for x in sz)
     palette=nbt['palette']
     assert palette and all(x['Name'].startswith('minecraft:') for x in palette)
     assert len({json.dumps(x,sort_keys=True) for x in palette})==len(palette)
@@ -83,7 +131,17 @@ def inspect_template(path):
             caches.append((pos,state['Properties']['facing'],table))
         else:
             assert 'nbt' not in b
-    assert len(positions)<=6500 and 4<=len(caches)<=11
+    if path.stem in LARGE:
+        limit,expected,stairs=LARGE[path.stem][3:]
+        assert len(positions)<=limit and len(caches)==expected
+        steps=[(x,y,z) for (x,y,z),name in positions.items() if name=='minecraft:stone_brick_stairs']
+        assert len(steps)==stairs,('missing stairs',path,len(steps))
+        for x,y,z in steps:
+            assert positions.get((x,y+1,z))==AIR and positions.get((x,y+2,z))==AIR
+            assert positions.get((x,y-1,z)) not in (None,AIR)
+        walkable_approaches(positions,sz,caches,path)
+    else:
+        assert len(positions)<=6500 and 4<=len(caches)<=11
     for (x,y,z),facing,_ in caches:
         dx,dz={'north':(0,-1),'south':(0,1),'east':(1,0),'west':(-1,0)}[facing]
         assert positions.get((x,y+1,z))=='minecraft:air',('blocked chest lid',path,x,y,z)
@@ -128,7 +186,7 @@ def main():
     templates=set()
     salts=set()
     sets=list((ROOT/'worldgen/structure_set').glob('*.json'))
-    assert len(sets)==4
+    assert len(sets)==7
     for p in sorted(sets):
         data=load(p)
         placement=data['placement']
@@ -142,6 +200,9 @@ def main():
             assert structure['project_start_to_heightmap']=='WORLD_SURFACE_WG'
             assert load(resource(structure['biomes'].removeprefix('#'),'tags/worldgen/biome'))['values']
             assert structure['horizon:start_checks']['liquid']=='top'
+            if p.stem in LARGE:
+                assert structure['horizon:start_checks']['terrain_radius']==3
+                assert placement['spacing']>=38 and placement['separation']>=16
             pool=load(resource(structure['start_pool'],'worldgen/template_pool'))
             assert pool['fallback']=='minecraft:empty' and pool['elements']
             for e in pool['elements']:
@@ -151,11 +212,11 @@ def main():
                 path=resource(t['location'],'structure','.nbt')
                 assert path not in templates
                 templates.add(path)
-    assert len(templates)==5
+    assert len(templates)==8
     all_tables=Counter()
     for p in sorted(templates):
         all_tables.update(inspect_template(p))
-    assert sum(all_tables.values())==38 and len(all_tables)==5
+    assert sum(all_tables.values())==77 and len(all_tables)==12
     for p in all_tables:
         validate_loot(p)
     print('Verified',len(sets),'structure sets,',len(templates),'templates,',

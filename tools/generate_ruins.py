@@ -237,7 +237,7 @@ def emergency_depot():
     a.write()
 
 
-def structure(name, spacing, separation, salt, templates, terrain_range):
+def structure(name, spacing, separation, salt, templates, terrain_range, terrain_radius=None):
     dump('worldgen/template_pool/'+name+'.json', {
         'fallback':'minecraft:empty','elements':[{'weight':weight,'element':{
             'element_type':'minecraft:single_pool_element','location':'zombie_apocalypse:'+t,
@@ -247,7 +247,7 @@ def structure(name, spacing, separation, salt, templates, terrain_range):
         'spawn_overrides':{},'terrain_adaptation':'beard_box','start_pool':'zombie_apocalypse:'+name,
         'size':0,'start_height':{'absolute':0},'project_start_to_heightmap':'WORLD_SURFACE_WG',
         'max_distance_from_center':64,'use_expansion_hack':False,
-        'horizon:start_checks':{'liquid':'top','terrain_radius':2 if name=='ruined_district' else 1,
+        'horizon:start_checks':{'liquid':'top','terrain_radius':terrain_radius if terrain_radius is not None else (2 if name=='ruined_district' else 1),
                                 'terrain_range':terrain_range,'min_y':60,'max_y':130}})
     dump('worldgen/structure_set/'+name+'.json',{
         'structures':[{'structure':'zombie_apocalypse:'+name,'weight':1}],
@@ -281,7 +281,7 @@ def main():
     structure('survivor_station',32,12,4271104,[('survivor_station',1)],8)
     structure('emergency_depot',34,14,4271103,[('emergency_depot',1)],8)
     loot('clinic',[item('zombie_apocalypse:medicine_vials',12,1,2),item('zombie_apocalypse:medicine_vials_pure_water',10,1,2),
-        item('paper',6,1,3),item('glass_bottle',8,1,3),item('zombie_apocalypse:blood_clot',4,1,2)],
+        item('zombie_apocalypse:field_dressing',5,1,2),item('paper',6,1,3),item('glass_bottle',8,1,3),item('zombie_apocalypse:blood_clot',4,1,2)],
         [item('zombie_apocalypse:antibiotics',9),item('zombie_apocalypse:medicine_table',2),item('golden_apple',2)])
     loot('residential',[item('bread',12,1,3),item('apple',9,1,3),item('coal',7,1,4),item('string',6,1,3),
         item('leather',5,1,3),item('torch',7,2,5)], [item('iron_ingot',6,1,2),item('golden_apple',1)])

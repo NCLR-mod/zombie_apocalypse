@@ -1,0 +1,14 @@
+{
+  "structures": [
+    {
+      "structure": "zombie_apocalypse:relief_compound",
+      "weight": 1
+    }
+  ],
+  "placement": {
+    "type": "minecraft:random_spread",
+    "spacing": 52,
+    "separation": 24,
+    "salt": 4271107
+  }
+}

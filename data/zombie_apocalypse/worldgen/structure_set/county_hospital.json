@@ -1,0 +1,14 @@
+{
+  "structures": [
+    {
+      "structure": "zombie_apocalypse:county_hospital",
+      "weight": 1
+    }
+  ],
+  "placement": {
+    "type": "minecraft:random_spread",
+    "spacing": 44,
+    "separation": 20,
+    "salt": 4271106
+  }
+}
