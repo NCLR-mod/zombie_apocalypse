@@ -4,7 +4,7 @@ use super::*;
 use crate::rules::{self, Kit, ShotAction, ShotClock};
 use mod_api::{ArrowPickup, MobRef};
 
-const KIT_TAG: &str = "za_combat_kit_v1";
+pub(super) const KIT_TAG: &str = "za_combat_kit_v1";
 const MEMORY_TICKS: u64 = 100;
 const HORDE_RANGE: f64 = 155.;
 const SHIELD_RECOVERY: u64 = 45;

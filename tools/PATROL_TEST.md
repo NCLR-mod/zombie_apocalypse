@@ -38,3 +38,46 @@ Device checks (NCLR 2.4.1):
    Verify separate worlds remain independent.
 6. Check mobile frame pacing around active hordes/camp visits; the patrol
    does not add an encounter during an active horde.
+
+## 0.5.4: Special infected and day 100
+
+The same single durable marker supports multiple original native zombie roles.
+The first two encounters remain armored; starting on day 22, deterministic
+world-seed/day selection chooses armored, runner or crossbow infected.
+Their vanilla helmets and armor identify each role; they use the shared native
+melee/ranged combat and progression attributes. Regular zombie spawns and all
+existing infection textures remain unchanged.
+
+- Armored: gold helmet, chain armor, stone sword; +20 health and slightly
+  lower speed; antibiotics, rescue bolts, food.
+- Runner: leather armor, no held weapon; +8 health, faster movement and
+  slightly reduced damage; field dressings, food and rescue bolts.
+- Crossbow infected: chain helmet, iron chestplate, native crossbow;
+  +14 health, slightly higher damage; reinforced bolts and medical supplies.
+- Day 100 only: special elite with diamond helmet and iron gear, +40 health,
+  +30% base attack, modestly faster movement. A player-caused defeat on the
+  same world day awards a heavy launcher, 12 reinforced bolts and 2 antibiotics.
+  This completes the optional challenge, not the entire world or a scripted
+  evacuation. Normal survival proceeds past day 100.
+
+Night/moon modifiers still apply; all roles follow the existing movement
+budget and total movement attribute cap is 0.54. The finale may trigger
+throughout day 100 rather than just the normal morning window, still never
+during an active horde. The encounter can be missed by skipping day 100,
+remaining underground, failure to find safe loaded ground, a failed save,
+or a horde occupying the available time. No forced world changes, extra
+chunks or duplicate rewards are introduced. Day 100 is inserted into the
+existing scheduled-day set; old valid patrol records still decode.
+
+Additional device checks:
+7. Test day 22 onward with different world seeds. Check distinct native armor,
+   speed/health, melee versus crossbow behavior, native projectile collision,
+   and role-specific loot. Equipment should not be overwritten by random kits.
+8. Test day 100 at daytime and nighttime, including after a horde ends.
+   Exactly one native elite may be reserved on that day; kill it on day 100
+   and verify all three rewards and the completion notice. Reload before
+   defeat, after defeat, and after subsequent day changes. Verify no repeats.
+9. Upgrade an existing world containing a legacy elite; the old marker and
+   old gold-helmet elite still grant the original reward if eligible.
+10. Explicitly test failed tag write, absent equipment registration, failed
+    world file access, and unsuccessful spawn; no duplicate awards.

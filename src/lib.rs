@@ -129,6 +129,7 @@ struct ZombieCache {
     stage: i32,
     moon: i32,
     hp_bonus: f32,
+    patrol_role: Option<patrol_rules::Role>,
     uuid: Option<u128>,
 }
 
@@ -2034,9 +2035,18 @@ fn update_zombie_attrs(
     if old.as_ref().is_some_and(|c|c.stage==stage&&c.moon==moon_code) { return; }
     let Some(current)=living.health(host).filter(|hp|*hp>0.) else { return };
     let previous=living.max_health(host).unwrap_or(current);
+    let tags=entity.tags(host);
+    let patrol_role=if kind=="minecraft:zombie" {
+        match tags.as_ref(){
+            Some(tags)=>patrol_rules::Role::from_tags(tags),
+            None=>old.as_ref().and_then(|c|c.patrol_role),
+        }
+    }else{None};
     let mut hp_bonus=old.as_ref().map(|c|c.hp_bonus).unwrap_or(0.);
-    if hp_bonus==0. {
-        let tags=entity.tags(host).unwrap_or_default();
+    if let Some(role)=patrol_role{
+        hp_bonus=role.modifiers().0 as f32;
+    }else if hp_bonus==0. {
+        let tags=tags.unwrap_or_default();
         if kind=="zombie_apocalypse:zombie_worms" {
             if tags.iter().any(|t|t=="za_worm_boost_v1"){hp_bonus=9.;}
         } else if tags.iter().any(|t|t=="za_outbreak_boost_v1"){hp_bonus=20.;}
@@ -2045,7 +2055,8 @@ fn update_zombie_attrs(
         (6.+hp_bonus as f64,3.,0.23,16.)
     } else {
         let (hp,dmg,spd)=zombie_stats(stage,moon_night,moon);
-        (hp+hp_bonus as f64,dmg,spd,rules::follow_range(stage))
+        let (_,damage_scale,speed_scale)=patrol_role.map(|role|role.modifiers()).unwrap_or((0.,1.,1.));
+        (hp+hp_bonus as f64,dmg*damage_scale,(spd*speed_scale).min(0.54),rules::follow_range(stage))
     };
     living.set_attribute_base(host,"minecraft:max_health",hp);
     living.set_attribute_base(host,"minecraft:attack_damage",dmg);
@@ -2059,7 +2070,7 @@ fn update_zombie_attrs(
             let _=entity.set_glowing(host,false);
         }
     }
-    RUNTIME.lock().unwrap().zombies.insert(eid,ZombieCache{stage,moon:moon_code,hp_bonus,uuid});
+    RUNTIME.lock().unwrap().zombies.insert(eid,ZombieCache{stage,moon:moon_code,hp_bonus,patrol_role,uuid});
 }
 
 impl ZombieApocalypse {
