@@ -289,9 +289,11 @@ def main():
         item('arrow',8,2,7),item('coal',6,1,4),item('torch',7,2,6)], [item('bow',6),item('crossbow',2),item('shield',2)])
     loot('workshop',[item('iron_nugget',9,2,7),item('iron_ingot',5,1,2),item('copper_ingot',9,2,5),
         item('stick',10,2,5),item('flint',3,1,2),item('redstone',5,1,4)],
-        [item('zombie_apocalypse:patrol_blade',3),item('iron_sword',2),item('stone_pickaxe',5),item('iron_axe',2),item('iron_shovel',2)])
+        [item('zombie_apocalypse:patrol_blade',3),item('iron_sword',2),item('stone_pickaxe',5),item('iron_axe',2),item('iron_shovel',2),
+         item('zombie_apocalypse:scout_launcher',2),item('zombie_apocalypse:rescue_axe',2)])
     loot('depot',[item('zombie_apocalypse:rescue_bolt',8,3,8),item('arrow',8,4,10),item('bread',8,1,3),item('iron_ingot',5,1,3),
-        item('torch',8,2,5),item('leather',5,1,3),item('zombie_apocalypse:medicine_vials_pure_water',3)],
+        item('torch',8,2,5),item('leather',5,1,3),item('zombie_apocalypse:medicine_vials_pure_water',3),
+        item('zombie_apocalypse:reinforced_bolt',3,1,3)],
         [item('zombie_apocalypse:field_launcher',3),item('crossbow',3),item('iron_sword',3),item('shield',3),item('zombie_apocalypse:antibiotics',2)],
         rolls=(2,3),empty=28)
 

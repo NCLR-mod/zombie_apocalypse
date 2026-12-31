@@ -69,11 +69,10 @@ fn players(host: &dyn ServerHost, all: &[PlayerRef], now: u64) -> Vec<Target> {
         let e = p.entity();
         let pos = e.position(host)?;
         let eye = e.eye_position(host).unwrap_or([pos[0], pos[1] + 1.62, pos[2]]);
-        let noise_range = if loud.get(&p.uuid()).is_some_and(|t|*t>=now) {
-            crate::weapon_rules::LOUD_RANGE
-        } else if noise.get(&p.uuid()).is_some_and(|t| *t >= now) {
-            ZombieApocalypse::noise_radius(host, p)
-        } else { 0. };
+        let steps=if noise.get(&p.uuid()).is_some_and(|t|*t>=now){
+            ZombieApocalypse::noise_radius(host,p)
+        }else{0.};
+        let noise_range=steps.max(loud.get(&p.uuid()).map(|entry|entry.range(now)).unwrap_or(0.));
         Some(Target { player: p, level: p.level(host)?, uuid: p.uuid(), pos, eye, noise_range })
     }).collect()
 }
@@ -88,7 +87,7 @@ fn choose_target(host: &dyn ServerHost, level: LevelRef, pos: [f64; 3], eye: [f6
     let radius = if horde { HORDE_RANGE } else { normal };
     if let Some(t) = targets.iter().copied().find(|t| t.level == level && Some(t.uuid) == brain.target) {
         let d2 = rules::dist2(pos, t.pos);
-        if d2 <= (radius + 4.).powi(2) {
+        if d2 <= (radius.max(t.noise_range) + 4.).powi(2) {
             let seen = (!horde || d2 <= 40.*40.) && visible(host, level, eye, t);
             let heard = t.noise_range > 0. && d2 <= t.noise_range.powi(2);
             if seen || heard || horde || now.saturating_sub(brain.last_seen) <= MEMORY_TICKS {
@@ -433,12 +432,15 @@ fn refresh_queue(host: &mut dyn ServerHost, targets: &[Target],now:u64) {
     }
     for p in targets {
         let [x,y,z]=p.pos;
-        let entities=p.level.entities_in(host,[x-40.,y-24.,z-40.],[x+40.,y+24.,z+40.]).unwrap_or_default();
+        // Preserve the existing scan budget except during a heavy equipment shot.
+        let r=40_f64.max(p.noise_range);
+        let entities=p.level.entities_in(host,[x-r,y-24.,z-r],[x+r,y+24.,z+r]).unwrap_or_default();
         for e in entities {
             if seen.contains(&e.id()) { continue; }
             let Some(kind)=entity_kind(host,e) else{continue};
             if sample_projectiles && matches!(kind.as_str(),"minecraft:arrow"|"minecraft:spectral_arrow"|"minecraft:trident") {
-                if projectiles.insert(e.id()) && !old_projectiles.contains(&e.id()) {
+                if projectiles.insert(e.id()) && !old_projectiles.contains(&e.id())
+                    && !e.tags(host).is_some_and(|tags|tags.iter().any(|tag|tag==crate::weapons::PROJECTILE_TAG)) {
                     if let Some(owner)=host.projectile(e).and_then(|p|p.owner(host)){
                         if let Some(shooter)=targets.iter().find(|p|p.player.entity().id()==owner.id()){
                             loud_players.insert(shooter.uuid);
@@ -467,8 +469,7 @@ fn refresh_queue(host: &mut dyn ServerHost, targets: &[Target],now:u64) {
     if sample_projectiles {
         rt.seen_projectiles=projectiles;
         for uuid in loud_players {
-            let expiry=now.saturating_add(40);
-            rt.weapon_noise_until.entry(uuid).and_modify(|e|*e=(*e).max(expiry)).or_insert(expiry);
+            rt.weapon_noise_until.entry(uuid).or_default().record(now,crate::weapon_rules::Band::Normal,40);
         }
     }
     rt.zombie_ids=seen;

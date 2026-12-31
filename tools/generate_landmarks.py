@@ -244,7 +244,7 @@ def main():
         [item('iron_ingot',4,1,2),item('golden_apple',1),item('zombie_apocalypse:field_dressing',2)],rolls=(1,3),empty=27)
     loot('market_cache',[item('bread',11,1,3),item('baked_potato',9,1,3),item('cooked_beef',6,1,2),
         item('carrot',8,1,3),item('torch',5,1,4),item('string',5,1,2)],
-        [item('zombie_apocalypse:field_dressing',4),item('arrow',4,2,4),item('emerald',2)],rolls=(2,3),empty=30)
+        [item('zombie_apocalypse:field_dressing',4),item('arrow',4,2,4),item('emerald',2),item('zombie_apocalypse:scout_launcher',2)],rolls=(2,3),empty=30)
     loot('civic_cache',[item('paper',12,1,4),item('book',7,1,2),item('coal',6,1,3),
         item('bread',6,1,2),item('copper_ingot',5,1,3)],
         [item('emerald',3),item('iron_ingot',3),item('zombie_apocalypse:medicine_vials',2)],rolls=(1,3),empty=25)
@@ -257,9 +257,11 @@ def main():
         item('zombie_apocalypse:blood_clot',4,1,2),item('paper',6,1,2)],
         [item('zombie_apocalypse:antibiotics',5),item('zombie_apocalypse:medicine_table',2),item('golden_apple',1)],rolls=(2,3),empty=26)
     loot('armory_cache',[item('zombie_apocalypse:rescue_bolt',10,2,6),item('arrow',8,3,7),
-        item('iron_ingot',6,1,2),item('flint',7,1,3),item('leather',4,1,2)],
+        item('iron_ingot',6,1,2),item('flint',7,1,3),item('leather',4,1,2),
+        item('zombie_apocalypse:reinforced_bolt',5,1,4)],
         [item('zombie_apocalypse:field_launcher',3),item('zombie_apocalypse:patrol_blade',4),
-         item('crossbow',3),item('chainmail_chestplate',2),item('shield',3)],rolls=(2,3),empty=32)
+         item('crossbow',3),item('chainmail_chestplate',2),item('shield',3),
+         item('zombie_apocalypse:heavy_launcher',2),item('zombie_apocalypse:rescue_axe',3)],rolls=(2,3),empty=32)
     loot('barracks_cache',[item('bread',10,1,3),item('cooked_beef',7,1,2),item('leather',7,1,3),
         item('torch',7,1,4),item('zombie_apocalypse:field_dressing',5,1,2)],
         [item('iron_helmet',2),item('iron_ingot',3,1,2),item('zombie_apocalypse:rescue_bolt',3,2,4)],rolls=(1,3),empty=28)

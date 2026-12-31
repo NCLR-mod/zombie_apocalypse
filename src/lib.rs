@@ -148,7 +148,7 @@ struct Runtime {
     ai_pending: VecDeque<u32>,
     noise_until: HashMap<u128, u64>,
     weapon_cooldowns: HashMap<u128,u64>,
-    weapon_noise_until: HashMap<u128,u64>,
+    weapon_noise_until: HashMap<u128,weapon_rules::Noise>,
     completed_camps: HashSet<[i32;2]>,
     camp_near_until: u64,
     supply_cooldowns: HashMap<u128,u64>,
@@ -1412,8 +1412,10 @@ impl Hooks for ZombieApocalypse {
 
         let item = registrar.item_key("zombie_apocalypse:medicine_vials");
         registrar.item_part(item, VialPart);
-        let launcher=registrar.item_key(weapons::LAUNCHER);
-        registrar.item_part(launcher,weapons::LauncherPart);
+        for kind in weapon_rules::Launcher::ALL{
+            let item=registrar.item_key(kind.id());
+            registrar.item_part(item,weapons::LauncherPart);
+        }
         let dressing=registrar.item_key(medical::DRESSING);
         registrar.item_part(dressing,medical::DressingPart);
 
@@ -1539,7 +1541,7 @@ impl Hooks for ZombieApocalypse {
         event: &mut BuildCreativeModeTabContentsEvent<'_>,
     ) {
         if event.tab == "minecraft:combat" {
-            for id in [weapons::BLADE,weapons::LAUNCHER,weapons::AMMO,medical::DRESSING] {
+            for id in [weapons::BLADE,weapons::AXE,weapons::SCOUT,weapons::LAUNCHER,weapons::HEAVY,weapons::AMMO,weapons::REINFORCED_AMMO,medical::DRESSING] {
                 if !event.items.iter().any(|s| item_id(host,s)==id) {
                     if let Some(stack)=item_stack(host,id) { event.items.push(stack); }
                 }
@@ -2158,7 +2160,8 @@ impl ZombieApocalypse {
         rt.noise_until.retain(|_,t|*t>=now);
         rt.weapon_cooldowns.retain(|_,t|*t>now);
         rt.supply_cooldowns.retain(|_,t|*t>now);
-        rt.weapon_noise_until.retain(|_,t|*t>=now);
+        rt.dressing_cooldowns.retain(|_,t|*t>now);
+        rt.weapon_noise_until.retain(|_,noise|noise.active(now));
         for uuid in noisy { rt.noise_until.insert(uuid,now.saturating_add(40)); }
     }
 

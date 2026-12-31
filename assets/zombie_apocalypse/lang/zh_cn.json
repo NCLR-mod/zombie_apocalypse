@@ -20,5 +20,9 @@
   "item.zombie_apocalypse.patrol_blade": "巡防短刃",
   "item.zombie_apocalypse.field_launcher": "应急发射器",
   "item.zombie_apocalypse.rescue_bolt": "应急弹",
-  "item.zombie_apocalypse.field_dressing": "应急敷料"
+  "item.zombie_apocalypse.field_dressing": "应急敷料",
+  "item.zombie_apocalypse.scout_launcher": "侦察短弩",
+  "item.zombie_apocalypse.heavy_launcher": "重型救援弩",
+  "item.zombie_apocalypse.reinforced_bolt": "强化应急弹",
+  "item.zombie_apocalypse.rescue_axe": "破障斧"
 }

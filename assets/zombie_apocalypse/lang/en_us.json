@@ -20,5 +20,9 @@
   "item.zombie_apocalypse.patrol_blade": "Patrol Blade",
   "item.zombie_apocalypse.field_launcher": "Emergency Launcher",
   "item.zombie_apocalypse.rescue_bolt": "Rescue Bolt",
-  "item.zombie_apocalypse.field_dressing": "Field Dressing"
+  "item.zombie_apocalypse.field_dressing": "Field Dressing",
+  "item.zombie_apocalypse.scout_launcher": "Scout Launcher",
+  "item.zombie_apocalypse.heavy_launcher": "Heavy Rescue Launcher",
+  "item.zombie_apocalypse.reinforced_bolt": "Reinforced Rescue Bolt",
+  "item.zombie_apocalypse.rescue_axe": "Rescue Axe"
 }

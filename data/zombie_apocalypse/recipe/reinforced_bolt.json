@@ -1,0 +1,18 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "BIB"
+  ],
+  "key": {
+    "B": {
+      "item": "zombie_apocalypse:rescue_bolt"
+    },
+    "I": {
+      "item": "minecraft:iron_ingot"
+    }
+  },
+  "result": {
+    "id": "zombie_apocalypse:reinforced_bolt",
+    "count": 2
+  }
+}

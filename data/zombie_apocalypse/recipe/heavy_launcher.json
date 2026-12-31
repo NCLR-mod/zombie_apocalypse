@@ -1,0 +1,23 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "IRI",
+    " F ",
+    " I "
+  ],
+  "key": {
+    "I": {
+      "item": "minecraft:iron_ingot"
+    },
+    "R": {
+      "item": "minecraft:redstone"
+    },
+    "F": {
+      "item": "zombie_apocalypse:field_launcher"
+    }
+  },
+  "result": {
+    "id": "zombie_apocalypse:heavy_launcher",
+    "count": 1
+  }
+}

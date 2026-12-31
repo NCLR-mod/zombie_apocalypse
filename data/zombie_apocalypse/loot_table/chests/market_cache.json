@@ -133,6 +133,11 @@
           "weight": 2
         },
         {
+          "type": "minecraft:item",
+          "name": "zombie_apocalypse:scout_launcher",
+          "weight": 2
+        },
+        {
           "type": "minecraft:empty",
           "weight": 30
         }

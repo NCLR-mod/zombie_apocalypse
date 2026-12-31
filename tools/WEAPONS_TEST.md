@@ -31,3 +31,30 @@ Run pure weapon rule tests and the JSON graph validator in CI. Device checks:
    quiet footsteps temporarily, then return to the normal range.
 
 The device checks are not implied by a successful ABI verifier or CI compile.
+
+## 0.5.3 equipment progression
+
+The original fictional equipment uses three different native-arrow profiles
+and vanilla item references, not external textures or firearm replicas.
+
+| Tool | Cooldown (ticks) | Durability | Ammo | Noise radius / ticks |
+| --- | ---: | ---: | --- | --- |
+| Scout launcher | 12 | 180 | rescue bolt | 22 / 35 |
+| Field launcher | 18 | 240 | rescue bolt | 36 / 60 |
+| Heavy launcher | 32 | 320 | reinforced bolt | 48 / 90 |
+
+The rescue axe uses the native iron axe template with 480 durability.
+Each profile has its own native projectile speed, base damage, inaccuracy and
+sound. Client interaction uses the native swing; no custom animation asset is
+added. Verify the native animation actually appears on the target launcher.
+
+9. Craft and loot all seven tools/ammo IDs. Upgrade the field launcher into
+   the heavy launcher, and craft reinforced bolts from ordinary rescue bolts.
+10. Test the scout and field tools with reinforced ammo only, and the heavy
+    tool with ordinary ammo only. Neither should fire or spend an item.
+11. After a heavy shot, swap to the scout and fire after the shared cooldown.
+    The heavy noise expires independently, then the scout alert expires.
+    A tagged custom arrow must not be detected as generic bow noise.
+12. Verify the heavy noise can attract infected at more than 40 blocks
+    horizontally when those entities are loaded. Then let it expire, and
+    check that the regular scan radius resumes. Measure mobile FPS.
